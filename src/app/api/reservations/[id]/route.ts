@@ -41,16 +41,45 @@ export async function PATCH(
 
     const pool = getPool();
     const [rows] = await pool.execute(
-      "SELECT id, room_id, status FROM reservations WHERE id = ? LIMIT 1",
+      "SELECT id, room_id, status, handled_by FROM reservations WHERE id = ? LIMIT 1",
       [reservationId]
     );
-    const existing = (rows as { id: number; room_id: number; status: ReservationStatus }[])[0];
+    const existing = (
+      rows as {
+        id: number;
+        room_id: number;
+        status: ReservationStatus;
+        handled_by: number | null;
+      }[]
+    )[0];
 
     if (!existing) {
       return NextResponse.json(
         { error: "Reservasi tidak ditemukan." },
         { status: 404 }
       );
+    }
+
+    // Online guest bookings (handled_by IS NULL) MUST be paid before Check-In
+    if (nextStatus === "checked_in" && existing.handled_by === null) {
+      const [payRows] = await pool.execute(
+        `SELECT status
+         FROM payments
+         WHERE reservation_id = ?
+         ORDER BY id DESC
+         LIMIT 1`,
+        [reservationId]
+      );
+      const latestPay = (payRows as { status: string }[])[0];
+      if (!latestPay || latestPay.status !== "paid") {
+        return NextResponse.json(
+          {
+            error:
+              "Tamu belum menyelesaikan pembayaran. Check-in hanya dapat diproses setelah pembayaran berstatus Lunas.",
+          },
+          { status: 409 }
+        );
+      }
     }
 
     await pool.execute(

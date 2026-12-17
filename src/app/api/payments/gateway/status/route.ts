@@ -87,6 +87,72 @@ export async function POST(request: Request) {
           { status: 409 }
         );
       } else {
+        // Guard against race condition: ensure no other paid/checked-in booking took this room & dates
+        const [resRows] = await pool.execute(
+          `SELECT id, room_id, check_in_date, check_out_date
+           FROM reservations
+           WHERE id = ?
+           LIMIT 1`,
+          [paymentRow.reservation_id]
+        );
+        const targetRes = (
+          resRows as {
+            id: number;
+            room_id: number;
+            check_in_date: string;
+            check_out_date: string;
+          }[]
+        )[0];
+
+        if (targetRes) {
+          const [conflictRows] = await pool.execute(
+            `SELECT r.id
+             FROM reservations r
+             LEFT JOIN (
+               SELECT p1.reservation_id, p1.status
+               FROM payments p1
+               INNER JOIN (
+                 SELECT reservation_id, MAX(id) AS max_id
+                 FROM payments
+                 GROUP BY reservation_id
+               ) latest ON latest.max_id = p1.id
+             ) lp ON lp.reservation_id = r.id
+             WHERE r.id <> ?
+               AND r.room_id = ?
+               AND (
+                 r.status = 'checked_in'
+                 OR (
+                   r.status = 'reserved'
+                   AND (r.handled_by IS NOT NULL OR lp.status = 'paid')
+                 )
+               )
+               AND r.check_in_date < ?
+               AND (
+                 CASE
+                   WHEN r.check_out_date > r.check_in_date THEN r.check_out_date
+                   ELSE DATE_ADD(r.check_in_date, INTERVAL 1 DAY)
+                 END
+               ) > ?
+             LIMIT 1`,
+            [
+              targetRes.id,
+              targetRes.room_id,
+              targetRes.check_out_date,
+              targetRes.check_in_date,
+            ]
+          );
+
+          if ((conflictRows as unknown[]).length > 0) {
+            return NextResponse.json(
+              {
+                error:
+                  "Maaf, kamar ini baru saja dibayar tamu lain pada tanggal yang sama. Silakan pilih kamar lain.",
+              },
+              { status: 409 }
+            );
+          }
+        }
+
         await pool.execute(
           `UPDATE payments
            SET status = 'paid',

@@ -52,6 +52,21 @@ const ROOM_TYPES: RoomType[] = ["Standard", "Superior", "Deluxe", "Suite"];
 const PAGE_SIZE = 10;
 const DRAFT_STORAGE_KEY = "hotel_uprak_res_draft";
 
+function isUnpaidGuestOrder(r: ReservationRecord): boolean {
+  return (
+    r.status === "reserved" &&
+    r.handled_by == null &&
+    r.payment_status !== "paid"
+  );
+}
+
+function isReadyForCheckIn(r: ReservationRecord): boolean {
+  return (
+    r.status === "reserved" &&
+    (r.payment_status === "paid" || r.handled_by != null)
+  );
+}
+
 function offsetDateIso(baseIso: string, offsetDays: number): string {
   const d = new Date(`${baseIso}T00:00:00`);
   d.setDate(d.getDate() + offsetDays);
@@ -207,10 +222,11 @@ export function PetugasOperationsView({ user }: { user: SessionUser }) {
     };
   }, [rooms]);
 
+  // Only show PAID (or walk-in staff-created) reservations on the Room Rack as "Dipesan"
   const pendingReservationByRoom = useMemo(() => {
     const map = new Map<number, ReservationRecord>();
     for (const r of reservations) {
-      if (r.status === "reserved" && !map.has(r.room_id)) {
+      if (isReadyForCheckIn(r) && !map.has(r.room_id)) {
         map.set(r.room_id, r);
       }
     }
@@ -404,7 +420,8 @@ export function PetugasOperationsView({ user }: { user: SessionUser }) {
   const statusCounts = useMemo(
     () => ({
       all: reservations.length,
-      reserved: reservations.filter((r) => r.status === "reserved").length,
+      unpaid_guest: reservations.filter(isUnpaidGuestOrder).length,
+      reserved: reservations.filter(isReadyForCheckIn).length,
       checked_in: reservations.filter((r) => r.status === "checked_in").length,
       checked_out: reservations.filter((r) => r.status === "checked_out").length,
       cancelled: reservations.filter((r) => r.status === "cancelled").length,
@@ -416,7 +433,13 @@ export function PetugasOperationsView({ user }: { user: SessionUser }) {
     const q = search.trim().toLowerCase();
     return reservations.filter((r) => {
       const matchStatus =
-        statusFilter === "all" || r.status === statusFilter;
+        statusFilter === "all"
+          ? true
+          : statusFilter === "unpaid_guest"
+          ? isUnpaidGuestOrder(r)
+          : statusFilter === "reserved"
+          ? isReadyForCheckIn(r)
+          : r.status === statusFilter;
       const matchQuery =
         !q ||
         r.guest_name.toLowerCase().includes(q) ||
@@ -1000,7 +1023,12 @@ export function PetugasOperationsView({ user }: { user: SessionUser }) {
                                   </div>
                                 </div>
                                 {pendingRes ? (
-                                  <ReservationStatusBadge status="reserved" />
+                                  <div className="flex flex-col items-end gap-1">
+                                    <ReservationStatusBadge status="reserved" />
+                                    {pendingRes.payment_status === "paid" && (
+                                      <PaymentStatusBadge status="paid" />
+                                    )}
+                                  </div>
                                 ) : (
                                   <RoomStatusBadge status={room.status} />
                                 )}
@@ -1199,8 +1227,13 @@ export function PetugasOperationsView({ user }: { user: SessionUser }) {
                     {[
                       { key: "all", label: "Semua", count: statusCounts.all },
                       {
+                        key: "unpaid_guest",
+                        label: "Belum Bayar",
+                        count: statusCounts.unpaid_guest,
+                      },
+                      {
                         key: "reserved",
-                        label: "Dipesan",
+                        label: "Siap Check-In",
                         count: statusCounts.reserved,
                       },
                       {
@@ -1374,7 +1407,11 @@ export function PetugasOperationsView({ user }: { user: SessionUser }) {
                                   </td>
                                   <td className="py-3.5 px-4 whitespace-nowrap">
                                     <div className="flex flex-col items-start gap-1">
-                                      <ReservationStatusBadge status={r.status} />
+                                      {!isUnpaidGuestOrder(r) && (
+                                        <ReservationStatusBadge
+                                          status={r.status}
+                                        />
+                                      )}
                                       <PaymentStatusBadge
                                         status={r.payment_status || "unpaid"}
                                       />
@@ -1429,23 +1466,29 @@ export function PetugasOperationsView({ user }: { user: SessionUser }) {
                                         </button>
                                         {r.status === "reserved" && (
                                           <>
-                                            <button
-                                              type="button"
-                                              disabled={busyId === r.id}
-                                              onClick={() =>
-                                                handleStatusTransition(
-                                                  r,
-                                                  "checked_in"
-                                                )
-                                              }
-                                              className="inline-flex items-center gap-1 rounded-[4px] bg-[var(--teal)] px-2.5 py-1 text-xs font-medium text-white hover:bg-[var(--teal-hover)] disabled:opacity-50 cursor-pointer"
-                                            >
-                                              <LogIn
-                                                aria-hidden="true"
-                                                className="w-3 h-3"
-                                              />
-                                              <span>Check-In</span>
-                                            </button>
+                                            {isReadyForCheckIn(r) ? (
+                                              <button
+                                                type="button"
+                                                disabled={busyId === r.id}
+                                                onClick={() =>
+                                                  handleStatusTransition(
+                                                    r,
+                                                    "checked_in"
+                                                  )
+                                                }
+                                                className="inline-flex items-center gap-1 rounded-[4px] bg-[var(--teal)] px-2.5 py-1 text-xs font-medium text-white hover:bg-[var(--teal-hover)] disabled:opacity-50 cursor-pointer"
+                                              >
+                                                <LogIn
+                                                  aria-hidden="true"
+                                                  className="w-3 h-3"
+                                                />
+                                                <span>Check-In</span>
+                                              </button>
+                                            ) : (
+                                              <span className="inline-flex items-center rounded-[4px] border border-[#e5e2da] bg-[#faf9f6] px-2 py-1 text-[11px] font-medium text-[#718096]">
+                                                Menunggu Bayar
+                                              </span>
+                                            )}
                                             <button
                                               type="button"
                                               onClick={() =>
@@ -1561,7 +1604,13 @@ export function PetugasOperationsView({ user }: { user: SessionUser }) {
                           {r.room_number}
                         </span>
                       </span>
-                      <ReservationStatusBadge status={r.status} />
+                      {isUnpaidGuestOrder(r) ? (
+                        <PaymentStatusBadge
+                          status={r.payment_status || "unpaid"}
+                        />
+                      ) : (
+                        <ReservationStatusBadge status={r.status} />
+                      )}
                     </div>
                   </li>
                 ))}
@@ -1609,7 +1658,13 @@ export function PetugasOperationsView({ user }: { user: SessionUser }) {
                   <span className="text-xs font-medium text-[var(--ink-secondary)]">
                     Status Menginap
                   </span>
-                  <ReservationStatusBadge status={selectedFolio.status} />
+                  {isUnpaidGuestOrder(selectedFolio) ? (
+                    <span className="inline-flex items-center rounded-[4px] border border-[#e5e2da] bg-[#faf9f6] px-2 py-0.5 text-xs font-medium text-[#718096]">
+                      Belum Aktif (Menunggu Pembayaran)
+                    </span>
+                  ) : (
+                    <ReservationStatusBadge status={selectedFolio.status} />
+                  )}
                 </div>
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-medium text-[var(--ink-secondary)]">
@@ -1767,7 +1822,7 @@ export function PetugasOperationsView({ user }: { user: SessionUser }) {
                 <span>Cetak Bukti</span>
               </button>
 
-              {selectedFolio.status === "reserved" && (
+              {isReadyForCheckIn(selectedFolio) && (
                 <button
                   type="button"
                   disabled={busyId === selectedFolio.id}
@@ -1783,6 +1838,12 @@ export function PetugasOperationsView({ user }: { user: SessionUser }) {
                       : "Proses Check-In"}
                   </span>
                 </button>
+              )}
+
+              {isUnpaidGuestOrder(selectedFolio) && (
+                <span className="text-xs font-medium text-[#8a580c]">
+                  Tamu belum bayar · Check-In aktif setelah Lunas
+                </span>
               )}
 
               {selectedFolio.status === "checked_in" && (

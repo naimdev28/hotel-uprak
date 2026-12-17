@@ -51,10 +51,23 @@ export async function GET(request: Request) {
          ORDER BY price_per_night ASC, floor ASC, room_number ASC`
       ),
       query<ActiveBookingRow>(
-        `SELECT room_id, check_in_date, check_out_date, status
-         FROM reservations
-         WHERE status IN ('reserved', 'checked_in')
-         ORDER BY check_in_date ASC`
+        `SELECT r.room_id, r.check_in_date, r.check_out_date, r.status
+         FROM reservations r
+         LEFT JOIN (
+           SELECT p1.reservation_id, p1.status
+           FROM payments p1
+           INNER JOIN (
+             SELECT reservation_id, MAX(id) AS max_id
+             FROM payments
+             GROUP BY reservation_id
+           ) latest ON latest.max_id = p1.id
+         ) lp ON lp.reservation_id = r.id
+         WHERE r.status = 'checked_in'
+            OR (
+              r.status = 'reserved'
+              AND (r.handled_by IS NOT NULL OR lp.status = 'paid')
+            )
+         ORDER BY r.check_in_date ASC`
       ),
     ]);
 

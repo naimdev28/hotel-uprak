@@ -130,17 +130,32 @@ export async function POST(request: Request) {
         );
       }
 
-      // Check date overlap against active bookings (reserved / checked_in)
+      // Check date overlap against confirmed bookings (checked_in, staff-created reserved, or paid online bookings)
       const [overlapRows] = await conn.execute(
-        `SELECT id, booking_code, check_in_date, check_out_date
-         FROM reservations
-         WHERE room_id = ?
-           AND status IN ('reserved', 'checked_in')
-           AND check_in_date < ?
+        `SELECT r.id, r.booking_code, r.check_in_date, r.check_out_date
+         FROM reservations r
+         LEFT JOIN (
+           SELECT p1.reservation_id, p1.status
+           FROM payments p1
+           INNER JOIN (
+             SELECT reservation_id, MAX(id) AS max_id
+             FROM payments
+             GROUP BY reservation_id
+           ) latest ON latest.max_id = p1.id
+         ) lp ON lp.reservation_id = r.id
+         WHERE r.room_id = ?
+           AND (
+             r.status = 'checked_in'
+             OR (
+               r.status = 'reserved'
+               AND (r.handled_by IS NOT NULL OR lp.status = 'paid')
+             )
+           )
+           AND r.check_in_date < ?
            AND (
              CASE
-               WHEN check_out_date > check_in_date THEN check_out_date
-               ELSE DATE_ADD(check_in_date, INTERVAL 1 DAY)
+               WHEN r.check_out_date > r.check_in_date THEN r.check_out_date
+               ELSE DATE_ADD(r.check_in_date, INTERVAL 1 DAY)
              END
            ) > ?
          LIMIT 1`,

@@ -8,6 +8,7 @@ import {
   CheckCircle2,
   Clock,
   Eye,
+  LogIn,
   Plus,
   QrCode,
   Search,
@@ -16,7 +17,11 @@ import {
   XCircle,
 } from "lucide-react";
 import { AppShell } from "./AppShell";
-import { PaymentMethodBadge, PaymentStatusBadge } from "./StatusBadge";
+import {
+  PaymentMethodBadge,
+  PaymentStatusBadge,
+  ReservationStatusBadge,
+} from "./StatusBadge";
 import { TablePagination } from "./RoomVisuals";
 import { PaymentProofDrawer } from "./PaymentProofDrawer";
 import {
@@ -51,6 +56,7 @@ export function PetugasPaymentsView({ user }: { user: SessionUser }) {
   const [selectedPayment, setSelectedPayment] = useState<PaymentRecord | null>(
     null
   );
+  const [checkingInId, setCheckingInId] = useState<number | null>(null);
 
   // Assisted walk-in payment upload form
   const [showUploadForm, setShowUploadForm] = useState(false);
@@ -167,6 +173,33 @@ export function PetugasPaymentsView({ user }: { user: SessionUser }) {
     (page - 1) * PAGE_SIZE,
     page * PAGE_SIZE
   );
+
+  async function handleQuickCheckIn(payment: PaymentRecord) {
+    setCheckingInId(payment.reservation_id);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await fetch(`/api/reservations/${payment.reservation_id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status: "checked_in" }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || "Gagal memproses check-in.");
+      }
+      setNotice(
+        `Tamu ${payment.guest_name} (${payment.booking_code}) berhasil Check-In ke Kamar ${payment.room_number}.`
+      );
+      await loadData();
+    } catch (err: unknown) {
+      setError(
+        err instanceof Error ? err.message : "Gagal memproses check-in."
+      );
+    } finally {
+      setCheckingInId(null);
+    }
+  }
 
   async function handleStaffUpload(e: React.FormEvent) {
     e.preventDefault();
@@ -780,27 +813,52 @@ export function PetugasPaymentsView({ user }: { user: SessionUser }) {
                         {formatRupiah(p.amount)}
                       </td>
                       <td className="py-3.5 px-4 whitespace-nowrap">
-                        <PaymentStatusBadge status={p.status} />
+                        <div className="flex flex-col items-start gap-1">
+                          <PaymentStatusBadge status={p.status} />
+                          {p.status === "paid" && p.reservation_status && (
+                            <ReservationStatusBadge
+                              status={p.reservation_status}
+                            />
+                          )}
+                        </div>
                       </td>
                       <td className="py-3.5 px-4 text-right whitespace-nowrap">
-                        <button
-                          type="button"
-                          onClick={() => setSelectedPayment(p)}
-                          className={
-                            p.status === "pending_verification"
-                              ? "inline-flex items-center gap-1.5 rounded-[4px] bg-[var(--teal)] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[var(--teal-hover)] cursor-pointer"
-                              : "inline-flex items-center gap-1.5 rounded-[4px] border border-[var(--border-strong)] bg-white px-2.5 py-1 text-xs font-medium text-[var(--slate)] hover:bg-[var(--bg-canvas)] cursor-pointer"
-                          }
-                        >
-                          <Eye aria-hidden="true" className="w-3.5 h-3.5" />
-                          <span>
-                            {p.gateway_provider
-                              ? "Detail Transaksi"
-                              : p.status === "pending_verification"
-                              ? "Periksa & Verifikasi"
-                              : "Lihat Bukti"}
-                          </span>
-                        </button>
+                        <div className="inline-flex items-center gap-1.5">
+                          {p.status === "paid" &&
+                            p.reservation_status === "reserved" && (
+                              <button
+                                type="button"
+                                disabled={checkingInId === p.reservation_id}
+                                onClick={() => handleQuickCheckIn(p)}
+                                className="inline-flex items-center gap-1 rounded-[4px] bg-[var(--teal)] px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-[var(--teal-hover)] disabled:opacity-50 cursor-pointer"
+                              >
+                                <LogIn aria-hidden="true" className="w-3.5 h-3.5" />
+                                <span>
+                                  {checkingInId === p.reservation_id
+                                    ? "..."
+                                    : "Check-In"}
+                                </span>
+                              </button>
+                            )}
+                          <button
+                            type="button"
+                            onClick={() => setSelectedPayment(p)}
+                            className={
+                              p.status === "pending_verification"
+                                ? "inline-flex items-center gap-1.5 rounded-[4px] bg-[var(--teal)] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[var(--teal-hover)] cursor-pointer"
+                                : "inline-flex items-center gap-1.5 rounded-[4px] border border-[var(--border-strong)] bg-white px-2.5 py-1.5 text-xs font-medium text-[var(--slate)] hover:bg-[var(--bg-canvas)] cursor-pointer"
+                            }
+                          >
+                            <Eye aria-hidden="true" className="w-3.5 h-3.5" />
+                            <span>
+                              {p.gateway_provider
+                                ? "Detail"
+                                : p.status === "pending_verification"
+                                ? "Periksa & Verifikasi"
+                                : "Lihat Bukti"}
+                            </span>
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   ))
