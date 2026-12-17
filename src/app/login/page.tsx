@@ -244,6 +244,15 @@ export default function LoginPage() {
               Buka Portal →
             </Link>
           </div>
+
+          <div className="text-center">
+            <Link
+              href="/"
+              className="text-xs font-medium text-[var(--ink-secondary)] hover:text-[var(--slate)] hover:underline"
+            >
+              ← Kembali ke Beranda Tamu Hotel Yeoyu
+            </Link>
+          </div>
         </div>
       </main>
     </div>

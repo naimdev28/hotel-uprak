@@ -1695,6 +1695,22 @@ export function PetugasOperationsView({ user }: { user: SessionUser }) {
                     {selectedFolio.guest_phone}
                   </dd>
                 </div>
+                {selectedFolio.guest_email && (
+                  <div className="py-3 flex justify-between gap-4">
+                    <dt className="text-[var(--ink-secondary)]">Email</dt>
+                    <dd className="text-xs font-medium text-right break-all">
+                      {selectedFolio.guest_email}
+                    </dd>
+                  </div>
+                )}
+                {selectedFolio.guest_count && (
+                  <div className="py-3 flex justify-between gap-4">
+                    <dt className="text-[var(--ink-secondary)]">Jumlah Tamu</dt>
+                    <dd className="text-xs font-medium text-right tabular-nums">
+                      {selectedFolio.guest_count} orang
+                    </dd>
+                  </div>
+                )}
                 <div className="py-3 flex justify-between gap-4">
                   <dt className="text-[var(--ink-secondary)]">Kamar</dt>
                   <dd className="font-semibold text-right">

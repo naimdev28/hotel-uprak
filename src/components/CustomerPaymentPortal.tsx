@@ -258,13 +258,21 @@ export function CustomerPaymentPortal({
               </div>
             </div>
           </div>
-          <Link
-            href="/login"
-            className="inline-flex items-center gap-1.5 rounded-[6px] border border-[var(--slate-border)] bg-[var(--slate-deep)] px-3 py-1.5 text-xs font-medium text-[#d5e3e4] hover:text-white hover:bg-[var(--slate-hover)] transition-colors"
-          >
-            <ArrowLeft aria-hidden="true" className="w-3.5 h-3.5" />
-            <span>Login Staf</span>
-          </Link>
+          <div className="flex items-center gap-3">
+            <Link
+              href="/"
+              className="inline-flex items-center gap-1.5 rounded-[6px] border border-[var(--slate-border)] bg-[var(--slate-deep)] px-3 py-1.5 text-xs font-medium text-[#d5e3e4] hover:text-white hover:bg-[var(--slate-hover)] transition-colors"
+            >
+              <ArrowLeft aria-hidden="true" className="w-3.5 h-3.5" />
+              <span>Beranda Hotel</span>
+            </Link>
+            <Link
+              href="/login"
+              className="text-xs font-medium text-[var(--ink-on-slate-muted)] hover:text-white transition-colors"
+            >
+              Login Staf
+            </Link>
+          </div>
         </div>
       </header>
 

@@ -2,9 +2,9 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Yeoyu — Sistem Manajemen Hotel",
+  title: "Hotel Yeoyu — Temukan Ketenangan di Tengah Kesibukan",
   description:
-    "Sistem manajemen operasional internal Hotel Yeoyu untuk Admin, Petugas Front Desk, dan Manajer.",
+    "Hotel Yeoyu menghadirkan ruang istirahat modern yang tenang. Lihat pilihan kamar, cek ketersediaan real-time, dan pesan langsung tanpa login.",
 };
 
 export default function RootLayout({

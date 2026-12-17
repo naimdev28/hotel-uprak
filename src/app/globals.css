@@ -44,11 +44,24 @@
   body {
     margin: 0;
     padding: 0;
+    scroll-behavior: smooth;
     background-color: var(--bg-canvas);
     color: var(--ink-primary);
     font-family: var(--font-sans);
     -webkit-font-smoothing: antialiased;
     text-rendering: optimizeLegibility;
+  }
+
+  /* Native modal dialog scroll containment & backdrop (Modern Web Guidance) */
+  dialog:modal {
+    overscroll-behavior: contain;
+  }
+
+  dialog::backdrop {
+    overflow: hidden;
+    overscroll-behavior: contain;
+    background-color: rgba(24, 38, 41, 0.56);
+    backdrop-filter: blur(2px);
   }
 
   ::selection {

@@ -58,7 +58,9 @@ export interface ReservationRecord {
   room_type: RoomType;
   guest_name: string;
   guest_phone: string;
+  guest_email?: string | null;
   guest_id_number: string;
+  guest_count?: number;
   check_in_date: string;
   check_out_date: string;
   nights: number;
