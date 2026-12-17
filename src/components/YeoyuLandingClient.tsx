@@ -5,10 +5,11 @@ import Link from "next/link";
 import {
   AlertCircle,
   ArrowRight,
+  BedDouble,
   Check,
-  CheckCircle2,
-  Copy,
+  Maximize2,
   Menu,
+  Users,
   X,
 } from "lucide-react";
 import { formatDateId, formatRupiah } from "@/lib/format";
@@ -39,24 +40,8 @@ export interface PublicRoomItem {
   booked_ranges: { check_in_date: string; check_out_date: string }[];
 }
 
-interface BookingConfirmation {
-  id: number;
-  booking_code: string;
-  room_number: string;
-  room_type: string;
-  guest_name: string;
-  guest_phone: string;
-  guest_email: string;
-  guest_count: number;
-  check_in_date: string;
-  check_out_date: string;
-  nights: number;
-  total_price: number;
-  payment_url: string;
-}
-
 const ROOM_TYPE_OPTIONS: { value: string; label: string }[] = [
-  { value: "all", label: "Semua Tipe" },
+  { value: "all", label: "Semua Tipe Kamar" },
   { value: "Standard", label: "Standard" },
   { value: "Superior", label: "Superior" },
   { value: "Deluxe", label: "Deluxe" },
@@ -87,17 +72,6 @@ function computeNights(checkIn: string, checkOut: string): number {
     (end.getTime() - start.getTime()) / (1000 * 60 * 60 * 24)
   );
   return Number.isNaN(diff) || diff < 1 ? 0 : diff;
-}
-
-function rangesOverlap(
-  bookedRanges: { check_in_date: string; check_out_date: string }[],
-  checkIn: string,
-  checkOut: string
-): boolean {
-  if (!checkIn || !checkOut || checkOut <= checkIn) return false;
-  return bookedRanges.some(
-    (b) => b.check_in_date < checkOut && b.check_out_date > checkIn
-  );
 }
 
 function availabilityPresentation(
@@ -189,37 +163,22 @@ export function YeoyuLandingClient({
   const [loadingRooms, setLoadingRooms] = useState(false);
   const [roomsError, setRoomsError] = useState<string | null>(null);
 
-  // Filters
-  const [checkIn, setCheckIn] = useState("");
-  const [checkOut, setCheckOut] = useState("");
+  // Floating Hero Search Bar state (with inline expanded availability results)
+  const [checkIn, setCheckIn] = useState(todayIso(0));
+  const [checkOut, setCheckOut] = useState(todayIso(1));
   const [roomType, setRoomType] = useState("all");
   const [maxPrice, setMaxPrice] = useState("");
-  const [guests, setGuests] = useState("1");
+  const [guests, setGuests] = useState("2");
+  const [showInlineResults, setShowInlineResults] = useState(false);
+
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-
-  // Dialog states
-  const [detailRoom, setDetailRoom] = useState<PublicRoomItem | null>(null);
-  const [bookingRoom, setBookingRoom] = useState<PublicRoomItem | null>(null);
-  const detailDialogRef = useRef<HTMLDialogElement | null>(null);
-  const bookingDialogRef = useRef<HTMLDialogElement | null>(null);
-
-  // Booking form state
-  const [bookCheckIn, setBookCheckIn] = useState(todayIso(0));
-  const [bookCheckOut, setBookCheckOut] = useState(todayIso(1));
-  const [bookGuests, setBookGuests] = useState(1);
-  const [guestName, setGuestName] = useState("");
-  const [guestPhone, setGuestPhone] = useState("");
-  const [guestEmail, setGuestEmail] = useState("");
-  const [guestNotes, setGuestNotes] = useState("");
-  const [submitting, setSubmitting] = useState(false);
-  const [bookingError, setBookingError] = useState<string | null>(null);
-  const [confirmation, setConfirmation] = useState<BookingConfirmation | null>(
-    null
-  );
-  const [copiedCode, setCopiedCode] = useState(false);
   const [recentBookingCode, setRecentBookingCode] = useState<string | null>(
     null
   );
+
+  // Quick-view Detail Dialog
+  const [detailRoom, setDetailRoom] = useState<PublicRoomItem | null>(null);
+  const detailDialogRef = useRef<HTMLDialogElement | null>(null);
 
   useEffect(() => {
     try {
@@ -231,6 +190,7 @@ export function YeoyuLandingClient({
   }, []);
 
   const hasDateFilter = Boolean(checkIn && checkOut && checkOut > checkIn);
+  const searchNights = computeNights(checkIn, checkOut);
 
   const fetchRooms = useCallback(
     async (opts?: { ci?: string; co?: string }) => {
@@ -263,13 +223,6 @@ export function YeoyuLandingClient({
     [checkIn, checkOut]
   );
 
-  // Refetch live availability when both dates are valid or cleared
-  useEffect(() => {
-    if ((checkIn && checkOut && checkOut > checkIn) || (!checkIn && !checkOut)) {
-      fetchRooms({ ci: checkIn, co: checkOut });
-    }
-  }, [checkIn, checkOut, fetchRooms]);
-
   // Manage native detail dialog
   useEffect(() => {
     const dialog = detailDialogRef.current;
@@ -282,17 +235,41 @@ export function YeoyuLandingClient({
     return attachSafariLightDismiss(dialog);
   }, [detailRoom]);
 
-  // Manage native booking dialog
-  useEffect(() => {
-    const dialog = bookingDialogRef.current;
-    if (!dialog) return;
-    if (bookingRoom && !dialog.open) {
-      dialog.showModal();
-    } else if (!bookingRoom && dialog.open) {
-      dialog.close();
+  // Group real DB rooms by room_type for the inline availability search cards (like Stayora!)
+  const inlineAvailabilityGroups = useMemo(() => {
+    const minG = Number(guests || 1);
+    const groups = new Map<
+      RoomType,
+      {
+        room_type: RoomType;
+        sample: PublicRoomItem;
+        availableRooms: PublicRoomItem[];
+        minPrice: number;
+      }
+    >();
+
+    for (const r of rooms) {
+      if (roomType !== "all" && r.room_type !== roomType) continue;
+      if (r.capacity < minG) continue;
+
+      const existing = groups.get(r.room_type);
+      if (!existing) {
+        groups.set(r.room_type, {
+          room_type: r.room_type,
+          sample: r,
+          availableRooms: r.is_bookable ? [r] : [],
+          minPrice: r.price_per_night,
+        });
+      } else {
+        if (r.is_bookable) existing.availableRooms.push(r);
+        if (r.price_per_night < existing.minPrice) {
+          existing.minPrice = r.price_per_night;
+        }
+      }
     }
-    return attachSafariLightDismiss(dialog);
-  }, [bookingRoom]);
+
+    return Array.from(groups.values());
+  }, [rooms, roomType, guests]);
 
   const filteredRooms = useMemo(() => {
     const maxP = maxPrice ? Number(maxPrice) : null;
@@ -300,7 +277,12 @@ export function YeoyuLandingClient({
 
     return rooms.filter((r) => {
       if (roomType !== "all" && r.room_type !== roomType) return false;
-      if (maxP !== null && !Number.isNaN(maxP) && maxP > 0 && r.price_per_night > maxP) {
+      if (
+        maxP !== null &&
+        !Number.isNaN(maxP) &&
+        maxP > 0 &&
+        r.price_per_night > maxP
+      ) {
         return false;
       }
       if (!Number.isNaN(minG) && minG > 1 && r.capacity < minG) return false;
@@ -314,141 +296,49 @@ export function YeoyuLandingClient({
     return { min: Math.min(...vals), max: Math.max(...vals) };
   }, [rooms]);
 
-  const activeFiltersCount = [
-    hasDateFilter,
-    roomType !== "all",
-    Boolean(maxPrice),
-    Number(guests) > 1,
-  ].filter(Boolean).length;
-
-  function openBookingModal(room: PublicRoomItem) {
-    setDetailRoom(null);
-    setBookingRoom(room);
-    setConfirmation(null);
-    setBookingError(null);
-    const initialIn = checkIn || todayIso(0);
-    const initialOut =
-      checkOut && checkOut > initialIn ? checkOut : addDaysIso(initialIn, 1);
-    setBookCheckIn(initialIn);
-    setBookCheckOut(initialOut);
-    setBookGuests(Math.min(Number(guests || 1), room.capacity));
+  function buildBookingHref(opts?: { roomId?: number; type?: string }) {
+    const qs = new URLSearchParams();
+    if (opts?.roomId) qs.set("roomId", String(opts.roomId));
+    if (opts?.type && opts.type !== "all") qs.set("type", opts.type);
+    if (checkIn) qs.set("checkin", checkIn);
+    if (checkOut && checkOut > checkIn) qs.set("checkout", checkOut);
+    if (guests) qs.set("guests", guests);
+    const q = qs.toString();
+    return `/pesan${q ? `?${q}` : ""}`;
   }
 
-  function closeBookingModal() {
-    setBookingRoom(null);
-    setConfirmation(null);
-    setBookingError(null);
-  }
-
-  function handleFilterCheckInChange(nextIn: string) {
+  function handleCheckInChange(nextIn: string) {
     setCheckIn(nextIn);
-    if (!nextIn) {
-      setCheckOut("");
-      return;
-    }
-    if (!checkOut || checkOut <= nextIn) {
+    if (nextIn && (!checkOut || checkOut <= nextIn)) {
       setCheckOut(addDaysIso(nextIn, 1));
     }
   }
 
-  function handleBookCheckInChange(nextIn: string) {
-    setBookCheckIn(nextIn);
-    if (nextIn && (!bookCheckOut || bookCheckOut <= nextIn)) {
-      setBookCheckOut(addDaysIso(nextIn, 1));
+  async function handleCheckAvailabilitySubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!checkIn || !checkOut || checkOut <= checkIn) {
+      setRoomsError("Tanggal check-out harus minimal 1 malam setelah check-in.");
+      return;
     }
+    await fetchRooms({ ci: checkIn, co: checkOut });
+    setShowInlineResults(true);
+  }
+
+  function handleCheckAvailabilityFromModal(room: PublicRoomItem) {
+    setDetailRoom(null);
+    setRoomType(room.room_type);
+    setShowInlineResults(true);
+    fetchRooms({ ci: checkIn, co: checkOut });
+    document
+      .getElementById("cek-ketersediaan")
+      ?.scrollIntoView({ behavior: "smooth", block: "center" });
   }
 
   function resetFilters() {
-    setCheckIn("");
-    setCheckOut("");
     setRoomType("all");
     setMaxPrice("");
     setGuests("1");
-  }
-
-  function handleHeroSearchSubmit(e: React.FormEvent) {
-    e.preventDefault();
-    const el = document.getElementById("kamar");
-    el?.scrollIntoView({ behavior: "smooth" });
-  }
-
-  const bookingNights = computeNights(bookCheckIn, bookCheckOut);
-  const bookingTotal = bookingRoom
-    ? bookingRoom.price_per_night * bookingNights
-    : 0;
-  const bookingDateConflict = bookingRoom
-    ? rangesOverlap(bookingRoom.booked_ranges, bookCheckIn, bookCheckOut)
-    : false;
-
-  async function handleConfirmBooking(e: React.FormEvent) {
-    e.preventDefault();
-    if (!bookingRoom) return;
-
-    if (bookingNights < 1) {
-      setBookingError(
-        "Tanggal check-out harus minimal 1 malam setelah tanggal check-in."
-      );
-      return;
-    }
-    if (bookingDateConflict) {
-      setBookingError(
-        "Kamar ini sudah dipesan tamu lain pada rentang tanggal tersebut. Silakan pilih tanggal lain."
-      );
-      return;
-    }
-
-    setSubmitting(true);
-    setBookingError(null);
-
-    try {
-      const res = await fetch("/api/public/bookings", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          room_id: bookingRoom.id,
-          check_in_date: bookCheckIn,
-          check_out_date: bookCheckOut,
-          guest_count: bookGuests,
-          guest_name: guestName.trim(),
-          guest_phone: guestPhone.trim(),
-          guest_email: guestEmail.trim(),
-          notes: guestNotes.trim() || null,
-        }),
-      });
-      const payload = await res.json();
-      if (!res.ok) {
-        throw new Error(payload.error || "Gagal memproses pemesanan.");
-      }
-
-      setConfirmation(payload);
-      setGuestNotes("");
-      if (payload.booking_code) {
-        try {
-          localStorage.setItem("yeoyu_recent_booking", payload.booking_code);
-          setRecentBookingCode(payload.booking_code);
-        } catch {
-          // ignore storage errors
-        }
-      }
-      // Refresh live rooms so the newly booked dates immediately lock out!
-      await fetchRooms({ ci: checkIn, co: checkOut });
-    } catch (err: unknown) {
-      setBookingError(
-        err instanceof Error ? err.message : "Gagal memproses pemesanan."
-      );
-    } finally {
-      setSubmitting(false);
-    }
-  }
-
-  async function handleCopyBookingCode(code: string) {
-    try {
-      await navigator.clipboard.writeText(code);
-      setCopiedCode(true);
-      setTimeout(() => setCopiedCode(false), 2000);
-    } catch {
-      // ignore clipboard errors
-    }
+    setShowInlineResults(false);
   }
 
   return (
@@ -471,7 +361,7 @@ export function YeoyuLandingClient({
               Yeoyu
             </span>
             <span className="hidden sm:inline text-[10px] uppercase tracking-[0.22em] text-[#6B7678]">
-              Hotel
+              Boutique Hotel
             </span>
           </a>
 
@@ -522,12 +412,12 @@ export function YeoyuLandingClient({
             >
               {staffHref ? "Dashboard Staf" : "Login Staf"}
             </Link>
-            <a
-              href="#kamar"
-              className="inline-flex items-center justify-center rounded-[4px] bg-[var(--slate)] px-4 py-2 text-xs font-semibold tracking-[0.03em] text-white hover:bg-[var(--slate-hover)] transition-colors"
+            <Link
+              href={buildBookingHref()}
+              className="inline-flex items-center justify-center rounded-[4px] bg-[var(--teal)] px-4 py-2 text-xs font-semibold tracking-[0.03em] text-white hover:bg-[var(--teal-hover)] transition-colors"
             >
               Pesan Sekarang
-            </a>
+            </Link>
           </div>
 
           <button
@@ -581,13 +471,13 @@ export function YeoyuLandingClient({
                   {staffHref ? "Dashboard Staf" : "Login Staf"}
                 </Link>
               </div>
-              <a
-                href="#kamar"
+              <Link
+                href={buildBookingHref()}
                 onClick={() => setMobileMenuOpen(false)}
-                className="rounded-[4px] bg-[var(--slate)] px-4 py-2 text-xs font-semibold text-white"
+                className="rounded-[4px] bg-[var(--teal)] px-4 py-2 text-xs font-semibold text-white"
               >
                 Pesan Sekarang
-              </a>
+              </Link>
             </div>
           </div>
         )}
@@ -634,7 +524,7 @@ export function YeoyuLandingClient({
         {/* 1. ARCHITECTURAL FULL-BLEED HERO */}
         <section
           id="beranda"
-          className="relative min-h-[78vh] lg:min-h-[84vh] flex flex-col justify-end overflow-hidden bg-[#1D2D31]"
+          className="relative min-h-[72vh] lg:min-h-[78vh] flex flex-col justify-end overflow-hidden bg-[#1D2D31]"
         >
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img
@@ -648,84 +538,91 @@ export function YeoyuLandingClient({
             className="absolute inset-0 bg-[#172427]/50"
           />
 
-          <div className="relative z-10 max-w-6xl w-full mx-auto px-5 sm:px-8 pt-28 pb-12 sm:pb-16 space-y-10">
-            <div className="max-w-2xl space-y-5">
-              <h1 className="font-brand text-5xl sm:text-6xl lg:text-[68px] leading-[1.04] tracking-[-0.01em] text-white">
-                Temukan ketenangan di tengah kesibukan.
-              </h1>
-              <p className="text-sm sm:text-base leading-relaxed text-[#E7ECEB] max-w-xl">
-                Hotel Yeoyu menghadirkan ruang inap berarsitektur kayu alami dan
-                batu kapur hangat. Pilih kamar sesuai kebutuhan Anda, cek
-                ketersediaan secara langsung, dan pesan tanpa perlu membuat akun.
-              </p>
-              <div className="pt-2 flex flex-wrap items-center gap-3">
-                <a
-                  href="#kamar"
-                  className="inline-flex items-center gap-2 rounded-[4px] bg-white px-5 py-3 text-xs sm:text-sm font-semibold text-[var(--slate)] hover:bg-[#F2F0EA] transition-colors"
-                >
-                  <span>Lihat Kamar</span>
-                  <ArrowRight aria-hidden="true" className="w-4 h-4" />
-                </a>
-                <a
-                  href="#kamar"
-                  onClick={(e) => {
-                    const firstAvailable = rooms.find((r) => r.is_bookable);
-                    if (firstAvailable) {
-                      e.preventDefault();
-                      openBookingModal(firstAvailable);
-                    }
-                  }}
-                  className="inline-flex items-center gap-2 rounded-[4px] bg-[var(--teal)] px-5 py-3 text-xs sm:text-sm font-semibold text-white hover:bg-[var(--teal-hover)] transition-colors"
-                >
-                  <span>Pesan Sekarang</span>
-                </a>
-              </div>
+          <div className="relative z-10 max-w-6xl w-full mx-auto px-5 sm:px-8 pt-24 pb-24 sm:pb-28 space-y-5">
+            <h1 className="font-brand text-5xl sm:text-6xl lg:text-[68px] leading-[1.04] tracking-[-0.01em] text-white max-w-2xl">
+              Temukan ketenangan di tengah kesibukan.
+            </h1>
+            <p className="text-sm sm:text-base leading-relaxed text-[#E7ECEB] max-w-xl">
+              Hotel Yeoyu menghadirkan ruang inap berarsitektur kayu alami dan
+              batu kapur hangat. Cek ketersediaan secara langsung dan pesan
+              kamar pilihan Anda tanpa perlu membuat akun.
+            </p>
+            <div className="pt-2 flex flex-wrap items-center gap-3">
+              <a
+                href="#kamar"
+                className="inline-flex items-center gap-2 rounded-[4px] bg-[var(--teal)] px-5 py-3 text-xs sm:text-sm font-semibold text-white hover:bg-[var(--teal-hover)] transition-colors"
+              >
+                <span>Lihat Kamar</span>
+                <ArrowRight aria-hidden="true" className="w-4 h-4" />
+              </a>
+              <Link
+                href={buildBookingHref()}
+                className="inline-flex items-center gap-2 rounded-[4px] border border-white/60 bg-white/10 backdrop-blur-xs px-5 py-3 text-xs sm:text-sm font-semibold text-white hover:bg-white/20 transition-colors"
+              >
+                <span>Pesan Sekarang</span>
+              </Link>
+            </div>
+          </div>
+        </section>
+
+        {/* FLOATING AVAILABILITY SEARCH CARD (Bridging Hero & Body + Inline Results Expansion) */}
+        <section
+          id="cek-ketersediaan"
+          aria-label="Cari dan cek ketersediaan kamar"
+          className="relative z-20 max-w-6xl mx-auto px-5 sm:px-8 -mt-14"
+        >
+          <div className="bg-white border border-[#E5E2DA] rounded-[8px] shadow-[0_14px_34px_-18px_rgba(38,59,64,0.22)] p-5 sm:p-6 space-y-5">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <h2 className="font-brand text-2xl text-[var(--slate)]">
+                Temukan Kamar Terbaik Anda
+              </h2>
+              <span className="text-xs text-[#6B7678]">
+                Harga langsung dari sistem Hotel Yeoyu · Tanpa login
+              </span>
             </div>
 
-            {/* Integrated Availability Bar */}
             <form
-              onSubmit={handleHeroSearchSubmit}
-              aria-label="Cek ketersediaan tanggal menginap"
-              className="bg-[#FAF9F6] border border-[#E5E2DA] rounded-[4px] p-4 sm:p-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-4 items-end"
+              onSubmit={handleCheckAvailabilitySubmit}
+              className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3.5 items-end"
             >
               <div className="lg:col-span-3 space-y-1.5">
                 <label
                   htmlFor="hero-checkin"
-                  className="block text-[11px] font-semibold uppercase tracking-[0.08em] text-[#5C696C]"
+                  className="block text-xs font-medium text-[#5C696C]"
                 >
-                  Check-In
+                  Tanggal Check-In
                 </label>
                 <input
                   id="hero-checkin"
                   type="date"
                   min={minToday}
                   value={checkIn}
-                  onChange={(e) => handleFilterCheckInChange(e.target.value)}
-                  className="field-input tabular-nums bg-white"
+                  onChange={(e) => handleCheckInChange(e.target.value)}
+                  className="field-input tabular-nums"
                 />
               </div>
 
               <div className="lg:col-span-3 space-y-1.5">
                 <label
                   htmlFor="hero-checkout"
-                  className="block text-[11px] font-semibold uppercase tracking-[0.08em] text-[#5C696C]"
+                  className="block text-xs font-medium text-[#5C696C]"
                 >
-                  Check-Out
+                  Tanggal Check-Out
                 </label>
                 <input
                   id="hero-checkout"
                   type="date"
-                  min={checkIn ? addDaysIso(checkIn, 1) : addDaysIso(minToday, 1)}
+                  min={addDaysIso(checkIn, 1)}
                   value={checkOut}
                   onChange={(e) => setCheckOut(e.target.value)}
-                  className="field-input tabular-nums bg-white"
+                  className="field-input tabular-nums"
                 />
               </div>
 
-              <div className="lg:col-span-3 space-y-1.5">
+              <div className="lg:col-span-2 space-y-1.5">
                 <label
                   htmlFor="hero-guests"
-                  className="block text-[11px] font-semibold uppercase tracking-[0.08em] text-[#5C696C]"
+                  className="block text-xs font-medium text-[#5C696C]"
                 >
                   Jumlah Tamu
                 </label>
@@ -733,7 +630,7 @@ export function YeoyuLandingClient({
                   id="hero-guests"
                   value={guests}
                   onChange={(e) => setGuests(e.target.value)}
-                  className="field-input bg-white"
+                  className="field-input"
                 >
                   <option value="1">1 Tamu</option>
                   <option value="2">2 Tamu</option>
@@ -742,15 +639,133 @@ export function YeoyuLandingClient({
                 </select>
               </div>
 
-              <div className="lg:col-span-3">
+              <div className="lg:col-span-2 space-y-1.5">
+                <label
+                  htmlFor="hero-type"
+                  className="block text-xs font-medium text-[#5C696C]"
+                >
+                  Tipe Kamar
+                </label>
+                <select
+                  id="hero-type"
+                  value={roomType}
+                  onChange={(e) => setRoomType(e.target.value)}
+                  className="field-input"
+                >
+                  {ROOM_TYPE_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="lg:col-span-2">
                 <button
                   type="submit"
-                  className="w-full rounded-[4px] bg-[var(--slate)] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[var(--slate-hover)] transition-colors cursor-pointer"
+                  disabled={loadingRooms}
+                  className="btn-primary w-full py-2.5 text-xs sm:text-sm"
                 >
-                  Cek Ketersediaan
+                  {loadingRooms ? "Mengecek..." : "Cek Ketersediaan"}
                 </button>
               </div>
             </form>
+
+            {/* INLINE EXPANDED AVAILABILITY RESULTS (Real-time from TiDB Cloud) */}
+            {showInlineResults && (
+              <div className="pt-5 border-t border-[#E5E2DA] space-y-4 animate-panel-in">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#5A676A]">
+                  <span>
+                    Ketersediaan untuk{" "}
+                    <strong className="text-[var(--slate)]">
+                      {searchNights} malam
+                    </strong>{" "}
+                    · {formatDateId(checkIn)} – {formatDateId(checkOut)}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowInlineResults(false)}
+                    className="text-xs font-medium text-[#6B7678] hover:text-[var(--slate)] cursor-pointer"
+                  >
+                    Tutup hasil
+                  </button>
+                </div>
+
+                {inlineAvailabilityGroups.length === 0 ? (
+                  <div className="rounded-[6px] border border-[#E5E2DA] bg-[#FAF9F6] px-4 py-4 text-xs text-[#5A676A]">
+                    Tidak ada tipe kamar yang cocok dengan jumlah tamu atau
+                    filter yang dipilih.
+                  </div>
+                ) : (
+                  <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+                    {inlineAvailabilityGroups.map((grp) => {
+                      const remaining = grp.availableRooms.length;
+                      const firstAvailable = grp.availableRooms[0];
+                      const stayTotal = grp.minPrice * Math.max(1, searchNights);
+                      return (
+                        <div
+                          key={grp.room_type}
+                          className="rounded-[6px] border border-[#E5E2DA] bg-[#FAF9F6]/60 p-3.5 flex flex-col justify-between gap-3"
+                        >
+                          <div className="flex items-start gap-3">
+                            <div className="w-16 h-16 rounded-[4px] overflow-hidden bg-[#EAE7DF] shrink-0">
+                              {/* eslint-disable-next-line @next/next/no-img-element */}
+                              <img
+                                src={grp.sample.image}
+                                alt={`Kamar ${grp.room_type}`}
+                                className="w-full h-full object-cover"
+                              />
+                            </div>
+                            <div className="min-w-0 space-y-1">
+                              <div className="font-brand text-lg font-semibold text-[var(--slate)] leading-tight">
+                                Kamar {grp.room_type}
+                              </div>
+                              <span
+                                className={`inline-flex items-center rounded-[4px] px-2 py-0.5 text-[10px] font-semibold ${
+                                  remaining > 0
+                                    ? "bg-[#EAF5F4] text-[#175E5B]"
+                                    : "bg-[#FDF0F1] text-[#9B2C2C]"
+                                }`}
+                              >
+                                {remaining > 0
+                                  ? `Sisa ${remaining} kamar`
+                                  : "Penuh / Perawatan"}
+                              </span>
+                              <div className="text-[11px] text-[#6B7678] pt-0.5">
+                                Total menginap:
+                                <div className="font-mono-code text-xs font-bold text-[var(--slate)]">
+                                  {formatRupiah(stayTotal)}
+                                </div>
+                              </div>
+                            </div>
+                          </div>
+
+                          {firstAvailable ? (
+                            <Link
+                              href={buildBookingHref({
+                                roomId: firstAvailable.id,
+                                type: grp.room_type,
+                              })}
+                              className="btn-primary w-full py-2 text-xs"
+                            >
+                              Pesan Kamar Ini
+                            </Link>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled
+                              className="btn-secondary w-full py-2 text-xs opacity-50 cursor-not-allowed"
+                            >
+                              Tidak Tersedia
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </section>
 
@@ -796,7 +811,7 @@ export function YeoyuLandingClient({
           </div>
         </section>
 
-        {/* 3. PILIHAN KAMAR (LIVE FROM TIDB DATABASE) */}
+        {/* 3. PILIHAN KAMAR (2-COLUMN EDITORIAL SHOWCASE — REAL TIDB DATA) */}
         <section
           id="kamar"
           className="max-w-6xl mx-auto px-5 sm:px-8 py-20 sm:py-24 border-b border-[#E5E2DA] space-y-10"
@@ -807,33 +822,19 @@ export function YeoyuLandingClient({
                 Pilihan Kamar Hotel Yeoyu
               </h2>
               <p className="text-sm text-[#5A676A] leading-relaxed">
-                Harga dan ketersediaan ditampilkan secara langsung dari sistem
-                reservasi kami. Pilih tanggal menginap untuk memastikan kamar
-                tersedia pada jadwal Anda.
+                Seluruh kamar dan tarif diambil secara langsung dari database
+                kami. Klik <strong>Lihat Detail</strong> untuk spesifikasi ruang
+                atau <strong>Pilih Kamar</strong> untuk lanjut ke halaman
+                reservasi.
               </p>
             </div>
 
-            <div className="text-xs font-mono-code text-[#5A676A]">
-              {loadingRooms
-                ? "Memeriksa ketersediaan..."
-                : `${filteredRooms.length} dari ${rooms.length} kamar ditampilkan`}
-            </div>
-          </div>
-
-          {/* Unboxed Horizontal Filter Bar */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-4 pb-6 border-b border-[#E5E2DA] items-end">
-            <div className="lg:col-span-2 space-y-1.5">
-              <label
-                htmlFor="filter-type"
-                className="block text-[11px] font-semibold uppercase tracking-[0.07em] text-[#5C696C]"
-              >
-                Tipe Kamar
-              </label>
+            <div className="flex flex-wrap items-center gap-3">
               <select
-                id="filter-type"
+                aria-label="Filter tipe kamar"
                 value={roomType}
                 onChange={(e) => setRoomType(e.target.value)}
-                className="field-input bg-white"
+                className="field-input w-auto bg-white text-xs py-1.5"
               >
                 {ROOM_TYPE_OPTIONS.map((opt) => (
                   <option key={opt.value} value={opt.value}>
@@ -841,20 +842,12 @@ export function YeoyuLandingClient({
                   </option>
                 ))}
               </select>
-            </div>
 
-            <div className="lg:col-span-3 space-y-1.5">
-              <label
-                htmlFor="filter-max-price"
-                className="block text-[11px] font-semibold uppercase tracking-[0.07em] text-[#5C696C]"
-              >
-                Batas Harga / Malam
-              </label>
               <select
-                id="filter-max-price"
+                aria-label="Filter batas harga maksimal"
                 value={maxPrice}
                 onChange={(e) => setMaxPrice(e.target.value)}
-                className="field-input bg-white"
+                className="field-input w-auto bg-white text-xs py-1.5"
               >
                 <option value="">
                   Semua Harga
@@ -862,74 +855,17 @@ export function YeoyuLandingClient({
                     ? ` (mulai ${formatRupiah(priceBounds.min)})`
                     : ""}
                 </option>
-                <option value="400000">Maksimal Rp 400.000</option>
-                <option value="600000">Maksimal Rp 600.000</option>
-                <option value="1000000">Maksimal Rp 1.000.000</option>
-                <option value="1500000">Maksimal Rp 1.500.000</option>
-                <option value="2500000">Maksimal Rp 2.500.000</option>
+                <option value="400000">Maks. Rp 400.000</option>
+                <option value="600000">Maks. Rp 600.000</option>
+                <option value="1000000">Maks. Rp 1.000.000</option>
+                <option value="1500000">Maks. Rp 1.500.000</option>
               </select>
-            </div>
 
-            <div className="lg:col-span-2 space-y-1.5">
-              <label
-                htmlFor="filter-checkin"
-                className="block text-[11px] font-semibold uppercase tracking-[0.07em] text-[#5C696C]"
-              >
-                Check-In
-              </label>
-              <input
-                id="filter-checkin"
-                type="date"
-                min={minToday}
-                value={checkIn}
-                onChange={(e) => handleFilterCheckInChange(e.target.value)}
-                className="field-input tabular-nums bg-white"
-              />
-            </div>
-
-            <div className="lg:col-span-2 space-y-1.5">
-              <label
-                htmlFor="filter-checkout"
-                className="block text-[11px] font-semibold uppercase tracking-[0.07em] text-[#5C696C]"
-              >
-                Check-Out
-              </label>
-              <input
-                id="filter-checkout"
-                type="date"
-                min={checkIn ? addDaysIso(checkIn, 1) : addDaysIso(minToday, 1)}
-                value={checkOut}
-                onChange={(e) => setCheckOut(e.target.value)}
-                className="field-input tabular-nums bg-white"
-              />
-            </div>
-
-            <div className="lg:col-span-2 space-y-1.5">
-              <label
-                htmlFor="filter-guests"
-                className="block text-[11px] font-semibold uppercase tracking-[0.07em] text-[#5C696C]"
-              >
-                Kapasitas
-              </label>
-              <select
-                id="filter-guests"
-                value={guests}
-                onChange={(e) => setGuests(e.target.value)}
-                className="field-input bg-white"
-              >
-                <option value="1">Min. 1 Tamu</option>
-                <option value="2">Min. 2 Tamu</option>
-                <option value="3">Min. 3 Tamu</option>
-                <option value="4">Min. 4 Tamu</option>
-              </select>
-            </div>
-
-            <div className="lg:col-span-1 flex justify-end">
-              {activeFiltersCount > 0 && (
+              {(roomType !== "all" || maxPrice || Number(guests) > 1) && (
                 <button
                   type="button"
                   onClick={resetFilters}
-                  className="text-xs font-semibold text-[var(--teal)] hover:underline py-2.5 cursor-pointer"
+                  className="text-xs font-semibold text-[var(--teal)] hover:underline cursor-pointer"
                 >
                   Reset
                 </button>
@@ -950,7 +886,6 @@ export function YeoyuLandingClient({
             </div>
           )}
 
-          {/* Room Listing */}
           {rooms.length === 0 ? (
             <div className="py-16 text-center space-y-3 border border-dashed border-[#D8D5CC] bg-white px-6">
               <h3 className="font-brand text-2xl text-[var(--slate)]">
@@ -958,8 +893,7 @@ export function YeoyuLandingClient({
               </h3>
               <p className="text-sm text-[#5A676A] max-w-md mx-auto">
                 Saat ini belum ada unit kamar yang didaftarkan oleh pengelola
-                hotel. Silakan periksa kembali beberapa saat lagi atau hubungi
-                resepsionis kami.
+                hotel.
               </p>
             </div>
           ) : filteredRooms.length === 0 ? (
@@ -968,8 +902,8 @@ export function YeoyuLandingClient({
                 Tidak ada kamar yang sesuai filter
               </h3>
               <p className="text-sm text-[#5A676A] max-w-md mx-auto">
-                Coba ubah tipe kamar, rentang harga, kapasitas tamu, atau
-                tanggal menginap Anda.
+                Ubah tipe kamar, batas harga, atau kapasitas tamu untuk melihat
+                kamar lainnya.
               </p>
               <button
                 type="button"
@@ -980,20 +914,20 @@ export function YeoyuLandingClient({
               </button>
             </div>
           ) : (
-            <div className="grid md:grid-cols-2 gap-x-10 gap-y-14">
+            <div className="grid md:grid-cols-2 gap-8">
               {filteredRooms.map((room) => {
                 const avail = availabilityPresentation(
                   room.availability_status,
-                  hasDateFilter
+                  showInlineResults && hasDateFilter
                 );
                 return (
                   <article
                     key={room.id}
-                    className="group flex flex-col justify-between space-y-5"
+                    className="group bg-white border border-[#E5E2DA] rounded-[8px] overflow-hidden flex flex-col justify-between transition-colors hover:border-[#CFCBC0]"
                   >
-                    <div className="space-y-4">
-                      {/* Large Editorial Room Photo */}
-                      <div className="relative aspect-[4/3] overflow-hidden bg-[#EAE7DF] rounded-[2px]">
+                    <div>
+                      {/* 2:1 Landscape Editorial Photo (Stayora-inspired) */}
+                      <div className="relative aspect-[2/1] overflow-hidden bg-[#EAE7DF]">
                         {/* eslint-disable-next-line @next/next/no-img-element */}
                         <img
                           src={room.image}
@@ -1003,52 +937,52 @@ export function YeoyuLandingClient({
                         />
                       </div>
 
-                      {/* Room Header & Price */}
-                      <div className="flex items-start justify-between gap-4 pt-1">
-                        <div>
+                      <div className="p-6 space-y-3">
+                        <div className="flex items-start justify-between gap-3">
                           <h3 className="font-brand text-[26px] leading-tight text-[var(--slate)]">
                             {room.title}
                           </h3>
-                          <p className="text-xs text-[#6B7678] mt-1 tabular-nums">
-                            Tipe {room.room_type} · Lantai {room.floor} ·{" "}
-                            {room.area_sqm} m² · Maks. {room.capacity} tamu
-                          </p>
+                          <span className="inline-flex items-center gap-1.5 text-xs text-[#6B7678] shrink-0 mt-1.5">
+                            <Users aria-hidden="true" className="w-3.5 h-3.5" />
+                            <span>Maks. {room.capacity} tamu</span>
+                          </span>
                         </div>
 
-                        <div className="text-right shrink-0">
-                          <div className="font-mono-code text-base font-semibold text-[var(--slate)]">
-                            {formatRupiah(room.price_per_night)}
-                          </div>
-                          <div className="text-[11px] text-[#6B7678]">
-                            per malam
-                          </div>
+                        <p className="text-sm leading-relaxed text-[#4A5759]">
+                          {room.description}
+                        </p>
+
+                        <p className="text-xs text-[#6B7678]">
+                          Lantai {room.floor} · {room.area_sqm} m² ·{" "}
+                          {room.bed_type} · {room.facilities.slice(0, 3).join(" · ")}
+                        </p>
+
+                        <div
+                          className={`inline-flex items-center gap-1.5 text-xs font-medium pt-1 ${avail.textClass}`}
+                        >
+                          <span
+                            aria-hidden="true"
+                            className={`w-2 h-2 rounded-full ${avail.dotClass}`}
+                          />
+                          <span>{avail.label}</span>
                         </div>
                       </div>
-
-                      {/* Description */}
-                      <p className="text-sm leading-relaxed text-[#4A5759]">
-                        {room.description}
-                      </p>
-
-                      {/* Clean Inline Facilities List */}
-                      <p className="text-xs text-[#6B7678] leading-relaxed">
-                        {room.facilities.slice(0, 5).join("  ·  ")}
-                      </p>
                     </div>
 
-                    {/* Availability & Actions */}
-                    <div className="pt-4 border-t border-[#E5E2DA] flex flex-wrap items-center justify-between gap-3">
-                      <div
-                        className={`inline-flex items-center gap-2 text-xs font-medium ${avail.textClass}`}
-                      >
-                        <span
-                          aria-hidden="true"
-                          className={`w-2 h-2 rounded-full ${avail.dotClass}`}
-                        />
-                        <span>{avail.label}</span>
+                    <div className="px-6 py-4 border-t border-[#E5E2DA] bg-[#FAF9F6]/50 flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <div className="text-[11px] text-[#6B7678]">
+                          Mulai dari
+                        </div>
+                        <div className="font-mono-code text-base font-bold text-[var(--slate)]">
+                          {formatRupiah(room.price_per_night)}{" "}
+                          <span className="font-sans text-xs font-normal text-[#6B7678]">
+                            / malam
+                          </span>
+                        </div>
                       </div>
 
-                      <div className="flex items-center gap-2.5">
+                      <div className="flex items-center gap-2">
                         <button
                           type="button"
                           onClick={() => setDetailRoom(room)}
@@ -1056,14 +990,25 @@ export function YeoyuLandingClient({
                         >
                           Lihat Detail
                         </button>
-                        <button
-                          type="button"
-                          disabled={!room.is_bookable}
-                          onClick={() => openBookingModal(room)}
-                          className="rounded-[4px] bg-[var(--teal)] px-4 py-2 text-xs font-semibold text-white hover:bg-[var(--teal-hover)] disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer"
-                        >
-                          Pilih Kamar
-                        </button>
+                        {room.is_bookable ? (
+                          <Link
+                            href={buildBookingHref({
+                              roomId: room.id,
+                              type: room.room_type,
+                            })}
+                            className="rounded-[4px] bg-[var(--teal)] px-4 py-2 text-xs font-semibold text-white hover:bg-[var(--teal-hover)] transition-colors"
+                          >
+                            Pilih Kamar
+                          </Link>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled
+                            className="rounded-[4px] bg-[var(--teal)] px-4 py-2 text-xs font-semibold text-white opacity-40 cursor-not-allowed"
+                          >
+                            Pilih Kamar
+                          </button>
+                        )}
                       </div>
                     </div>
                   </article>
@@ -1093,7 +1038,7 @@ export function YeoyuLandingClient({
             </div>
           </div>
 
-          <div className="aspect-[16/9] sm:aspect-[21/9] overflow-hidden rounded-[2px] bg-[#EAE7DF]">
+          <div className="aspect-[16/9] sm:aspect-[21/9] overflow-hidden rounded-[4px] bg-[#EAE7DF]">
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img
               src="/images/yeoyu/facility-sanctuary.jpg"
@@ -1118,7 +1063,7 @@ export function YeoyuLandingClient({
               {
                 name: "Resepsionis & Bantuan 24 Jam",
                 detail:
-                  "Tim Front Desk kami siap membantu proses kedatangan, permintaan kamar, hingga verifikasi pembayaran.",
+                  "Tim Front Desk kami siap membantu proses kedatangan, permintaan kamar, hingga panduan check-in.",
               },
               {
                 name: "Wi-Fi Cepat & Area Parkir Aman",
@@ -1162,9 +1107,7 @@ export function YeoyuLandingClient({
             <h2 className="text-xs font-semibold uppercase tracking-[0.12em] text-[#95B2B4]">
               Kontak &amp; Reservasi
             </h2>
-            <p className="text-[#D9E3E4]">
-              Jl. Ketenangan No. 28, Pusat Kota
-            </p>
+            <p className="text-[#D9E3E4]">Jl. Ketenangan No. 28, Pusat Kota</p>
             <p className="font-mono-code text-xs text-[#D9E3E4]">
               Telepon / WhatsApp: +62 21 5500 2828
             </p>
@@ -1192,19 +1135,19 @@ export function YeoyuLandingClient({
                 </a>
               </li>
               <li>
-                <a
-                  href="#fasilitas"
+                <Link
+                  href="/pesan"
                   className="hover:text-white transition-colors"
                 >
-                  Fasilitas Hotel
-                </a>
+                  Pesan Kamar
+                </Link>
               </li>
               <li>
                 <Link
                   href="/pembayaran"
                   className="hover:text-white transition-colors"
                 >
-                  Portal Pembayaran Tamu
+                  Cek Pesanan &amp; E-Voucher
                 </Link>
               </li>
               <li>
@@ -1212,7 +1155,9 @@ export function YeoyuLandingClient({
                   href={staffHref || "/login"}
                   className="text-[#95B2B4] hover:text-white transition-colors"
                 >
-                  {staffHref ? "Dashboard Staf" : "Login Staf (Admin / Petugas / Manajer)"}
+                  {staffHref
+                    ? "Dashboard Staf"
+                    : "Login Staf (Admin / Petugas / Manajer)"}
                 </Link>
               </li>
             </ul>
@@ -1222,18 +1167,21 @@ export function YeoyuLandingClient({
         <div className="border-t border-[var(--slate-border)]">
           <div className="max-w-6xl mx-auto px-5 sm:px-8 py-5 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-[#95B2B4]">
             <span>© {new Date().getFullYear()} Hotel Yeoyu.</span>
-            <span>Pemesanan langsung tanpa akun · Pembayaran QRIS &amp; Transfer Bank</span>
+            <span>
+              Pemesanan langsung tanpa akun · Pembayaran QRIS &amp; Transfer
+              Bank
+            </span>
           </div>
         </div>
       </footer>
 
-      {/* NATIVE MODAL 1: ROOM DETAIL DIALOG */}
+      {/* NATIVE QUICK-VIEW ROOM DETAIL DIALOG (Modern Web Guidance) */}
       <dialog
         ref={detailDialogRef}
         aria-labelledby="detail-dialog-title"
         {...({ closedby: "any" } as Record<string, string>)}
         onClose={() => setDetailRoom(null)}
-        className="m-auto w-[calc(100%-2rem)] max-w-2xl rounded-[4px] border border-[#DDD9D0] bg-white p-0 text-[var(--ink-primary)] shadow-2xl overflow-hidden"
+        className="m-auto w-[calc(100%-2rem)] max-w-2xl rounded-[8px] border border-[#DDD9D0] bg-white p-0 text-[var(--ink-primary)] shadow-2xl overflow-hidden"
       >
         {detailRoom && (
           <div className="max-h-[88vh] overflow-y-auto">
@@ -1254,34 +1202,47 @@ export function YeoyuLandingClient({
               </button>
             </div>
 
-            <div className="p-6 sm:p-7 space-y-6">
-              <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[#E5E2DA] pb-4">
-                <div>
-                  <h1
-                    id="detail-dialog-title"
-                    className="font-brand text-3xl text-[var(--slate)] leading-tight"
-                  >
-                    {detailRoom.title}
-                  </h1>
-                  <p className="text-xs text-[#6B7678] mt-1">
-                    Tipe {detailRoom.room_type} · Lantai {detailRoom.floor} ·{" "}
-                    {detailRoom.area_sqm} m² · {detailRoom.bed_type} · Pemandangan{" "}
-                    {detailRoom.view_label}
-                  </p>
-                </div>
-                <div className="text-right">
-                  <div className="font-mono-code text-lg font-bold text-[var(--slate)]">
-                    {formatRupiah(detailRoom.price_per_night)}
-                  </div>
-                  <div className="text-xs text-[#6B7678]">per malam</div>
-                </div>
+            <div className="p-6 sm:p-7 space-y-5">
+              <div className="space-y-2">
+                <h1
+                  id="detail-dialog-title"
+                  className="font-brand text-3xl text-[var(--slate)] leading-tight"
+                >
+                  {detailRoom.title}
+                </h1>
+                <p className="text-sm leading-relaxed text-[#4A5759]">
+                  {detailRoom.description}
+                </p>
               </div>
 
-              <p className="text-sm leading-relaxed text-[#4A5759]">
-                {detailRoom.description}
-              </p>
+              {/* 3 Spec Pill Badges (Capacity, Bed Type, Room Size) */}
+              <div className="flex flex-wrap gap-2 text-xs">
+                <span className="inline-flex items-center gap-1.5 rounded-[4px] border border-[#E5E2DA] bg-[#FAF9F6] px-3 py-1.5 font-medium text-[var(--slate)]">
+                  <Users
+                    aria-hidden="true"
+                    className="w-3.5 h-3.5 text-[var(--teal)]"
+                  />
+                  <span>Maksimal {detailRoom.capacity} tamu</span>
+                </span>
+                <span className="inline-flex items-center gap-1.5 rounded-[4px] border border-[#E5E2DA] bg-[#FAF9F6] px-3 py-1.5 font-medium text-[var(--slate)]">
+                  <BedDouble
+                    aria-hidden="true"
+                    className="w-3.5 h-3.5 text-[var(--teal)]"
+                  />
+                  <span>{detailRoom.bed_type}</span>
+                </span>
+                <span className="inline-flex items-center gap-1.5 rounded-[4px] border border-[#E5E2DA] bg-[#FAF9F6] px-3 py-1.5 font-medium text-[var(--slate)]">
+                  <Maximize2
+                    aria-hidden="true"
+                    className="w-3.5 h-3.5 text-[var(--teal)]"
+                  />
+                  <span>
+                    {detailRoom.area_sqm} m² · Lantai {detailRoom.floor}
+                  </span>
+                </span>
+              </div>
 
-              <div className="space-y-2.5">
+              <div className="space-y-2.5 pt-1">
                 <h2 className="text-xs font-semibold uppercase tracking-[0.08em] text-[var(--slate)]">
                   Fasilitas Kamar
                 </h2>
@@ -1318,386 +1279,48 @@ export function YeoyuLandingClient({
               )}
 
               <div className="pt-4 border-t border-[#E5E2DA] flex flex-wrap items-center justify-between gap-3">
-                <div className="text-xs text-[#5A676A]">
-                  Kapasitas maksimal{" "}
-                  <strong className="text-[var(--slate)]">
-                    {detailRoom.capacity} tamu
-                  </strong>
+                <div>
+                  <div className="text-[11px] text-[#6B7678]">Mulai dari</div>
+                  <div className="font-mono-code text-lg font-bold text-[var(--slate)]">
+                    {formatRupiah(detailRoom.price_per_night)}{" "}
+                    <span className="font-sans text-xs font-normal text-[#6B7678]">
+                      / malam
+                    </span>
+                  </div>
                 </div>
-                <div className="flex items-center gap-2.5">
+
+                <div className="flex items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => detailDialogRef.current?.close()}
+                    onClick={() => handleCheckAvailabilityFromModal(detailRoom)}
                     className="btn-secondary text-xs"
                   >
-                    Tutup
+                    Cek Ketersediaan
                   </button>
-                  <button
-                    type="button"
-                    disabled={!detailRoom.is_bookable}
-                    onClick={() => openBookingModal(detailRoom)}
-                    className="btn-primary text-xs"
-                  >
-                    Pilih Kamar Ini
-                  </button>
+                  {detailRoom.is_bookable ? (
+                    <Link
+                      href={buildBookingHref({
+                        roomId: detailRoom.id,
+                        type: detailRoom.room_type,
+                      })}
+                      onClick={() => detailDialogRef.current?.close()}
+                      className="btn-primary text-xs"
+                    >
+                      <span>Pilih Kamar Ini</span>
+                      <ArrowRight aria-hidden="true" className="w-3.5 h-3.5" />
+                    </Link>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled
+                      className="btn-primary text-xs opacity-45 cursor-not-allowed"
+                    >
+                      Tidak Tersedia
+                    </button>
+                  )}
                 </div>
               </div>
             </div>
-          </div>
-        )}
-      </dialog>
-
-      {/* NATIVE MODAL 2: GUEST BOOKING DIALOG (NO LOGIN REQUIRED) */}
-      <dialog
-        ref={bookingDialogRef}
-        aria-labelledby="booking-dialog-title"
-        {...({ closedby: "any" } as Record<string, string>)}
-        onClose={closeBookingModal}
-        className="m-auto w-[calc(100%-2rem)] max-w-xl rounded-[4px] border border-[#DDD9D0] bg-white p-0 text-[var(--ink-primary)] shadow-2xl overflow-hidden"
-      >
-        {bookingRoom && (
-          <div className="max-h-[90vh] overflow-y-auto p-6 sm:p-7 space-y-6">
-            <div className="flex items-start justify-between gap-4 border-b border-[#E5E2DA] pb-4">
-              <div>
-                <h1
-                  id="booking-dialog-title"
-                  className="font-brand text-3xl text-[var(--slate)] leading-tight"
-                >
-                  {confirmation
-                    ? "Pemesanan Berhasil Dicatat"
-                    : `Pesan ${bookingRoom.title}`}
-                </h1>
-                <p className="text-xs text-[#6B7678] mt-1">
-                  {confirmation
-                    ? "Simpan kode booking Anda dan lanjutkan ke pembayaran."
-                    : `${formatRupiah(bookingRoom.price_per_night)} / malam · Maksimal ${bookingRoom.capacity} tamu · Tanpa perlu login`}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => bookingDialogRef.current?.close()}
-                aria-label="Tutup formulir pemesanan"
-                className="p-1.5 rounded-[4px] text-[#6B7678] hover:bg-[#F2F0EA] cursor-pointer"
-              >
-                <X aria-hidden="true" className="w-4 h-4" />
-              </button>
-            </div>
-
-            {confirmation ? (
-              <div className="space-y-6 animate-panel-in">
-                <div className="rounded-[4px] border border-[var(--soft-teal)] bg-[var(--soft-teal-tint)]/70 p-4 flex items-start gap-3">
-                  <CheckCircle2
-                    aria-hidden="true"
-                    className="w-5 h-5 text-[var(--teal)] shrink-0 mt-0.5"
-                  />
-                  <div className="space-y-1 text-xs text-[#175e5b]">
-                    <div className="font-semibold text-sm">
-                      Reservasi Anda sudah masuk ke sistem Hotel Yeoyu.
-                    </div>
-                    <p>
-                      Kamar {confirmation.room_number} telah dikunci untuk
-                      tanggal{" "}
-                      <strong>
-                        {formatDateId(confirmation.check_in_date)} –{" "}
-                        {formatDateId(confirmation.check_out_date)}
-                      </strong>
-                      .
-                    </p>
-                  </div>
-                </div>
-
-                <div className="rounded-[4px] border border-[#E5E2DA] bg-[#FAF9F6] p-4 flex items-center justify-between gap-4">
-                  <div>
-                    <div className="text-[11px] uppercase tracking-[0.08em] text-[#6B7678]">
-                      Kode Booking Anda
-                    </div>
-                    <div className="font-mono-code text-xl font-bold text-[var(--slate)] mt-0.5">
-                      {confirmation.booking_code}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      handleCopyBookingCode(confirmation.booking_code)
-                    }
-                    className="btn-secondary text-xs py-1.5"
-                  >
-                    {copiedCode ? (
-                      <>
-                        <Check
-                          aria-hidden="true"
-                          className="w-3.5 h-3.5 text-[var(--teal)]"
-                        />
-                        <span>Tersalin</span>
-                      </>
-                    ) : (
-                      <>
-                        <Copy aria-hidden="true" className="w-3.5 h-3.5" />
-                        <span>Salin Kode</span>
-                      </>
-                    )}
-                  </button>
-                </div>
-
-                <dl className="divide-y divide-[#E5E2DA] border-y border-[#E5E2DA] text-sm">
-                  <div className="py-2.5 flex justify-between gap-4">
-                    <dt className="text-[#6B7678]">Nama Tamu</dt>
-                    <dd className="font-semibold text-[var(--slate)] text-right">
-                      {confirmation.guest_name}
-                    </dd>
-                  </div>
-                  <div className="py-2.5 flex justify-between gap-4">
-                    <dt className="text-[#6B7678]">Kontak</dt>
-                    <dd className="text-xs text-right">
-                      <div className="font-mono-code">
-                        {confirmation.guest_phone}
-                      </div>
-                      <div className="text-[#6B7678]">
-                        {confirmation.guest_email}
-                      </div>
-                    </dd>
-                  </div>
-                  <div className="py-2.5 flex justify-between gap-4">
-                    <dt className="text-[#6B7678]">Kamar &amp; Tamu</dt>
-                    <dd className="text-right font-medium text-[var(--slate)]">
-                      Kamar {confirmation.room_number} ({confirmation.room_type})
-                      · {confirmation.guest_count} tamu
-                    </dd>
-                  </div>
-                  <div className="py-2.5 flex justify-between gap-4">
-                    <dt className="text-[#6B7678]">Durasi</dt>
-                    <dd className="tabular-nums text-right">
-                      {confirmation.nights} malam
-                    </dd>
-                  </div>
-                  <div className="py-2.5 flex justify-between gap-4">
-                    <dt className="text-[#6B7678]">Total Tagihan</dt>
-                    <dd className="font-mono-code font-bold text-[var(--slate)] text-right">
-                      {formatRupiah(confirmation.total_price)}
-                    </dd>
-                  </div>
-                </dl>
-
-                <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
-                  <button
-                    type="button"
-                    onClick={() => bookingDialogRef.current?.close()}
-                    className="btn-secondary text-xs"
-                  >
-                    Kembali ke Beranda
-                  </button>
-                  <Link
-                    href={confirmation.payment_url}
-                    className="btn-primary text-xs"
-                  >
-                    <span>Lanjut ke Pembayaran (QRIS / Transfer Bank)</span>
-                    <ArrowRight aria-hidden="true" className="w-3.5 h-3.5" />
-                  </Link>
-                </div>
-              </div>
-            ) : (
-              <form onSubmit={handleConfirmBooking} className="space-y-5">
-                {bookingError && (
-                  <div
-                    role="alert"
-                    className="flex items-start gap-2.5 rounded-[4px] border border-[#f5c2c7] bg-[#fdf0f1] px-3.5 py-2.5 text-xs text-[#9b2c2c]"
-                  >
-                    <AlertCircle
-                      aria-hidden="true"
-                      className="w-4 h-4 mt-0.5 shrink-0"
-                    />
-                    <span>{bookingError}</span>
-                  </div>
-                )}
-
-                <div className="grid sm:grid-cols-3 gap-3.5">
-                  <div className="space-y-1.5">
-                    <label
-                      htmlFor="book-checkin"
-                      className="block text-xs font-semibold text-[var(--slate)]"
-                    >
-                      Check-In
-                    </label>
-                    <input
-                      id="book-checkin"
-                      type="date"
-                      required
-                      autoFocus
-                      min={minToday}
-                      value={bookCheckIn}
-                      onChange={(e) => handleBookCheckInChange(e.target.value)}
-                      className="field-input tabular-nums"
-                    />
-                  </div>
-
-                  <div className="space-y-1.5">
-                    <label
-                      htmlFor="book-checkout"
-                      className="block text-xs font-semibold text-[var(--slate)]"
-                    >
-                      Check-Out
-                    </label>
-                    <input
-                      id="book-checkout"
-                      type="date"
-                      required
-                      min={addDaysIso(bookCheckIn, 1)}
-                      value={bookCheckOut}
-                      onChange={(e) => setBookCheckOut(e.target.value)}
-                      className="field-input tabular-nums"
-                    />
-                  </div>
-
-                  <div className="space-y-1.5">
-                    <label
-                      htmlFor="book-guests"
-                      className="block text-xs font-semibold text-[var(--slate)]"
-                    >
-                      Jumlah Tamu
-                    </label>
-                    <select
-                      id="book-guests"
-                      value={bookGuests}
-                      onChange={(e) => setBookGuests(Number(e.target.value))}
-                      className="field-input"
-                    >
-                      {Array.from(
-                        { length: bookingRoom.capacity },
-                        (_, idx) => idx + 1
-                      ).map((n) => (
-                        <option key={n} value={n}>
-                          {n} Orang
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-
-                {bookingDateConflict && (
-                  <div
-                    role="alert"
-                    className="rounded-[4px] border border-[#f5c2c7] bg-[#fdf0f1] px-3.5 py-2.5 text-xs text-[#9b2c2c]"
-                  >
-                    Kamar {bookingRoom.room_number} sudah dipesan tamu lain pada
-                    tanggal yang Anda pilih. Silakan pilih tanggal lain.
-                  </div>
-                )}
-
-                <div className="grid sm:grid-cols-2 gap-3.5">
-                  <div className="space-y-1.5 sm:col-span-2">
-                    <label
-                      htmlFor="book-name"
-                      className="block text-xs font-semibold text-[var(--slate)]"
-                    >
-                      Nama Lengkap
-                    </label>
-                    <input
-                      id="book-name"
-                      type="text"
-                      required
-                      autoComplete="name"
-                      value={guestName}
-                      onChange={(e) => setGuestName(e.target.value)}
-                      placeholder="Masukkan nama lengkap tamu"
-                      className="field-input"
-                    />
-                  </div>
-
-                  <div className="space-y-1.5">
-                    <label
-                      htmlFor="book-phone"
-                      className="block text-xs font-semibold text-[var(--slate)]"
-                    >
-                      Nomor HP / WhatsApp
-                    </label>
-                    <input
-                      id="book-phone"
-                      type="tel"
-                      required
-                      autoComplete="tel"
-                      value={guestPhone}
-                      onChange={(e) => setGuestPhone(e.target.value)}
-                      placeholder="08xxxxxxxxxx"
-                      className="field-input font-mono-code"
-                    />
-                  </div>
-
-                  <div className="space-y-1.5">
-                    <label
-                      htmlFor="book-email"
-                      className="block text-xs font-semibold text-[var(--slate)]"
-                    >
-                      Email
-                    </label>
-                    <input
-                      id="book-email"
-                      type="email"
-                      required
-                      autoComplete="email"
-                      value={guestEmail}
-                      onChange={(e) => setGuestEmail(e.target.value)}
-                      placeholder="nama@email.com"
-                      className="field-input"
-                    />
-                  </div>
-
-                  <div className="space-y-1.5 sm:col-span-2">
-                    <label
-                      htmlFor="book-notes"
-                      className="block text-xs font-semibold text-[var(--slate)]"
-                    >
-                      Permintaan Khusus (opsional)
-                    </label>
-                    <input
-                      id="book-notes"
-                      type="text"
-                      value={guestNotes}
-                      onChange={(e) => setGuestNotes(e.target.value)}
-                      placeholder="Misal: perkiraan jam tiba, bantal tambahan"
-                      className="field-input"
-                    />
-                  </div>
-                </div>
-
-                {/* Automatic Total Price Box */}
-                <div className="rounded-[4px] border border-[#E5E2DA] bg-[#FAF9F6] p-4 flex items-center justify-between gap-4">
-                  <div className="text-xs text-[#5A676A] space-y-0.5">
-                    <div className="font-semibold text-[var(--slate)]">
-                      Ringkasan Biaya
-                    </div>
-                    <div className="tabular-nums">
-                      {formatRupiah(bookingRoom.price_per_night)} ×{" "}
-                      {bookingNights} malam
-                    </div>
-                  </div>
-                  <div className="text-right">
-                    <div className="text-[11px] text-[#6B7678]">Total Harga</div>
-                    <div className="font-mono-code text-xl font-bold text-[var(--slate)]">
-                      {formatRupiah(bookingTotal)}
-                    </div>
-                  </div>
-                </div>
-
-                <div className="flex justify-end gap-2.5 pt-1">
-                  <button
-                    type="button"
-                    onClick={() => bookingDialogRef.current?.close()}
-                    className="btn-secondary"
-                  >
-                    Batal
-                  </button>
-                  <button
-                    type="submit"
-                    disabled={
-                      submitting || bookingNights < 1 || bookingDateConflict
-                    }
-                    className="btn-primary"
-                  >
-                    {submitting ? "Memproses Pesanan..." : "Konfirmasi Pemesanan"}
-                  </button>
-                </div>
-              </form>
-            )}
           </div>
         )}
       </dialog>

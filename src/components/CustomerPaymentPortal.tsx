@@ -27,6 +27,7 @@ import {
   PaymentStatusBadge,
   ReservationStatusBadge,
 } from "./StatusBadge";
+import { BookingStepper } from "./YeoyuBookingClient";
 import {
   formatDateId,
   formatDateTimeId,
@@ -429,6 +430,12 @@ export function CustomerPaymentPortal({
       </header>
 
       <main className="flex-1 max-w-4xl w-full mx-auto px-4 sm:px-6 py-8 space-y-6">
+        {data && (
+          <BookingStepper
+            currentStep={currentPaymentStatus === "paid" ? 4 : 3}
+          />
+        )}
+
         {/* Booking Lookup */}
         <section className="no-print panel-surface p-5 sm:p-6 space-y-4">
             <div className="space-y-1">
