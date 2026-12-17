@@ -342,6 +342,24 @@ export function YeoyuLandingClient({
         Langsung ke koleksi kamar
       </a>
 
+      {/* SLIM UTILITY BAR */}
+      <div className="bg-[var(--slate)] text-[#C2D3D4]">
+        <div className="max-w-7xl mx-auto px-5 sm:px-8 lg:px-12 h-9 flex items-center justify-between gap-4 text-[11px]">
+          <div className="flex items-center gap-5 min-w-0">
+            <span className="truncate">Jl. Ketenangan No. 28, Pusat Kota</span>
+            <span className="hidden sm:inline font-mono-code tabular-nums">
+              +62 21 5500 2828
+            </span>
+          </div>
+          <div className="flex items-center gap-5 shrink-0">
+            <span className="hidden md:inline font-mono-code tabular-nums">
+              Check-In 14:00 · Check-Out 12:00 WIB
+            </span>
+            <span className="text-[#B9DEDA]">Resepsionis 24 Jam</span>
+          </div>
+        </div>
+      </div>
+
       {/* MINIMALIST EDITORIAL HEADER */}
       <header className="sticky top-0 z-30 bg-[#FAF9F6]/95 backdrop-blur-sm border-b border-[#E3DFD7]">
         <div className="max-w-7xl mx-auto px-5 sm:px-8 lg:px-12 h-[74px] flex items-center justify-between gap-6">
@@ -547,6 +565,30 @@ export function YeoyuLandingClient({
                     <span>Lihat Kelas Kamar</span>
                   </a>
                 </div>
+
+                {/* Inline Booking Promise Row */}
+                <dl className="grid grid-cols-3 gap-4 pt-6 border-t border-[#E3DFD7]">
+                  <div>
+                    <dt className="text-[11px] text-[#6B7678]">Mulai dari</dt>
+                    <dd className="mt-1 font-mono-code text-sm font-bold text-[var(--slate)] tabular-nums">
+                      {hotelSummary.minPrice > 0
+                        ? formatRupiah(hotelSummary.minPrice)
+                        : "-"}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-[11px] text-[#6B7678]">Kamar siap</dt>
+                    <dd className="mt-1 font-mono-code text-sm font-bold text-[var(--slate)] tabular-nums">
+                      {hotelSummary.availUnits} / {hotelSummary.totalUnits}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-[11px] text-[#6B7678]">Pembayaran</dt>
+                    <dd className="mt-1 text-sm font-semibold text-[var(--slate)]">
+                      QRIS &amp; Bank
+                    </dd>
+                  </div>
+                </dl>
               </div>
 
               {/* Integrated Hairline Date Check Bar (Zero Floating Box) */}
@@ -644,16 +686,67 @@ export function YeoyuLandingClient({
               </form>
             </div>
 
-            {/* Right Tall Architectural Photography Frame */}
+            {/* Right Architectural Photo Collage */}
             <div className="lg:col-span-7 flex flex-col gap-3">
-              <div className="relative flex-1 min-h-[380px] sm:min-h-[480px] lg:min-h-[580px] overflow-hidden bg-[#EAE7DF]">
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img
-                  src="/images/yeoyu/hero-hotel.jpg"
-                  alt="Fasad kayu alami dan kolam refleksi Hotel Yeoyu di pagi hari"
-                  fetchPriority="high"
-                  className="absolute inset-0 w-full h-full object-cover object-center"
-                />
+              <div className="grid grid-cols-2 sm:grid-cols-3 sm:grid-rows-2 gap-3 flex-1 sm:min-h-[520px] lg:min-h-[620px]">
+                {/* Main Hero Photograph */}
+                <div className="relative col-span-2 sm:row-span-2 aspect-[4/3] sm:aspect-auto overflow-hidden bg-[#EAE7DF]">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    src="/images/yeoyu/hero-hotel.jpg"
+                    alt="Fasad kayu alami dan kolam refleksi Hotel Yeoyu di pagi hari"
+                    fetchPriority="high"
+                    className="absolute inset-0 w-full h-full object-cover object-center"
+                  />
+                  <div className="absolute left-4 bottom-4 right-4 sm:right-auto bg-[#172427]/80 backdrop-blur-sm text-white px-4 py-3 rounded-[2px] space-y-0.5">
+                    <div className="text-[11px] text-[#B9DEDA]">
+                      Tersedia untuk malam ini
+                    </div>
+                    <div className="font-brand text-2xl leading-none">
+                      {hotelSummary.availUnits} kamar ·{" "}
+                      {hotelSummary.classCount} kelas
+                    </div>
+                  </div>
+                </div>
+
+                {/* Two Stacked Room Class Tiles (real classes & prices) */}
+                {(["Suite", "Deluxe"] as RoomType[]).map((type) => {
+                  const grp = allClassGroups.find((g) => g.room_type === type);
+                  const img =
+                    type === "Suite"
+                      ? "/images/yeoyu/room-suite.jpg"
+                      : "/images/yeoyu/room-deluxe.jpg";
+                  return (
+                    <Link
+                      key={type}
+                      href={buildBookingHref({ type })}
+                      className="group relative aspect-square sm:aspect-auto overflow-hidden bg-[#EAE7DF]"
+                    >
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img
+                        src={grp?.sample.image || img}
+                        alt={`${ROOM_CLASS_LABELS[type]} Hotel Yeoyu`}
+                        className="absolute inset-0 w-full h-full object-cover transition-transform duration-500 ease-out group-hover:scale-[1.04]"
+                      />
+                      <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-[#172427]/85 to-transparent px-3.5 pt-8 pb-3 text-white">
+                        <div className="font-brand text-xl leading-none">
+                          {ROOM_CLASS_LABELS[type]}
+                        </div>
+                        {grp && (
+                          <div className="mt-1 flex items-center justify-between gap-2 text-[11px] text-[#D9E3E4]">
+                            <span className="font-mono-code tabular-nums">
+                              {formatRupiah(grp.minPrice)}/mlm
+                            </span>
+                            <ArrowUpRight
+                              aria-hidden="true"
+                              className="w-3.5 h-3.5 opacity-70 group-hover:opacity-100 transition-opacity"
+                            />
+                          </div>
+                        )}
+                      </div>
+                    </Link>
+                  );
+                })}
               </div>
 
               {/* Quiet Architectural Caption Line (Real-time TiDB Snapshot) */}
