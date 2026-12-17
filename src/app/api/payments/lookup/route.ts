@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import QRCode from "qrcode";
 import { query } from "@/lib/db";
 import { SUPPORTED_GATEWAY_CHANNELS } from "@/lib/payment-simulator";
 import type {
@@ -129,9 +130,24 @@ export async function GET(request: Request) {
       ),
     ]);
 
+    const latestPayment = paymentRows[0] || null;
+    let checkinQrUrl: string | null = null;
+    if (latestPayment?.status === "paid") {
+      checkinQrUrl = await QRCode.toDataURL(
+        `YEOYU-CHECKIN|${reservation.booking_code}|KAMAR-${reservation.room_number}|${reservation.guest_name}`,
+        {
+          width: 240,
+          margin: 2,
+          color: { dark: "#263B40", light: "#FFFFFF" },
+          errorCorrectionLevel: "M",
+        }
+      );
+    }
+
     return NextResponse.json({
       reservation,
-      latestPayment: paymentRows[0] || null,
+      latestPayment,
+      checkinQrUrl,
       paymentHistory: paymentRows,
       qris: qrisRows[0] || null,
       bankAccounts,

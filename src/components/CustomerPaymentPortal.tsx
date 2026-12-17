@@ -12,11 +12,13 @@ import {
   Copy,
   ExternalLink,
   FileText,
+  MapPin,
   Printer,
   QrCode,
   RefreshCw,
   Search,
   ShieldCheck,
+  Ticket,
   Upload,
   XCircle,
 } from "lucide-react";
@@ -64,6 +66,7 @@ interface LookupPayload {
     status: ReservationStatus;
   };
   latestPayment: PaymentRecord | null;
+  checkinQrUrl?: string | null;
   paymentHistory: PaymentRecord[];
   qris: PaymentSettingsRecord | null;
   bankAccounts: BankAccountRecord[];
@@ -97,6 +100,18 @@ export function CustomerPaymentPortal({
   const [checkingStatus, setCheckingStatus] = useState(false);
   const [switchingMethod, setSwitchingMethod] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [recentBookingCode, setRecentBookingCode] = useState<string | null>(
+    null
+  );
+
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem("yeoyu_recent_booking");
+      if (saved) setRecentBookingCode(saved);
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
 
   // Optional manual fallback toggle (only shown if Admin configured manual QRIS/bank)
   const [showManualFallback, setShowManualFallback] = useState(false);
@@ -132,6 +147,17 @@ export function CustomerPaymentPortal({
       }
 
       setData(payload);
+      if (payload.reservation?.booking_code) {
+        try {
+          localStorage.setItem(
+            "yeoyu_recent_booking",
+            payload.reservation.booking_code
+          );
+          setRecentBookingCode(payload.reservation.booking_code);
+        } catch {
+          // ignore storage errors
+        }
+      }
       const banks: BankAccountRecord[] = payload.bankAccounts || [];
       if (banks.length > 0) {
         setSelectedManualBankId(String(banks[0].id));
@@ -405,16 +431,37 @@ export function CustomerPaymentPortal({
       <main className="flex-1 max-w-4xl w-full mx-auto px-4 sm:px-6 py-8 space-y-6">
         {/* Booking Lookup */}
         <section className="no-print panel-surface p-5 sm:p-6 space-y-4">
-          <div className="space-y-1">
-            <h1 className="font-brand text-3xl text-[var(--slate)] leading-tight">
-              Pembayaran Reservasi Hotel Yeoyu
-            </h1>
-            <p className="text-sm text-[var(--ink-secondary)]">
-              Masukkan kode booking Anda untuk melanjutkan pembayaran QRIS atau
-              Virtual Account Bank (BCA, BRI, BNI, Mandiri, Permata, CIMB) tanpa
-              perlu login.
-            </p>
-          </div>
+            <div className="space-y-1">
+              <h1 className="font-brand text-3xl text-[var(--slate)] leading-tight">
+                Pembayaran &amp; E-Voucher Hotel Yeoyu
+              </h1>
+              <p className="text-sm text-[var(--ink-secondary)]">
+                Masukkan kode booking Anda untuk menyelesaikan pembayaran atau
+                membuka E-Voucher Check-In yang siap ditunjukkan saat tiba di
+                hotel.
+              </p>
+            </div>
+
+            {recentBookingCode && !data && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-[4px] border border-[var(--soft-teal)] bg-[var(--soft-teal-tint)]/60 px-3.5 py-2.5 text-xs">
+                <span className="text-[#175e5b]">
+                  Pesanan terakhir di perangkat ini:{" "}
+                  <strong className="font-mono-code">
+                    {recentBookingCode}
+                  </strong>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCodeInput(recentBookingCode);
+                    lookupBooking(recentBookingCode);
+                  }}
+                  className="font-semibold text-[var(--teal)] hover:underline cursor-pointer"
+                >
+                  Buka Pesanan / E-Voucher →
+                </button>
+              </div>
+            )}
 
           <form
             onSubmit={(e) => {
@@ -540,91 +587,287 @@ export function CustomerPaymentPortal({
               </div>
             </section>
 
-            {/* STATE 1: PAID / LUNAS CONFIRMATION RECEIPT */}
+            {/* STATE 1: PAID / LUNAS — E-VOUCHER & PANDUAN CHECK-IN HOTEL */}
             {latestPayment && latestPayment.status === "paid" && (
-              <section className="panel-surface p-6 space-y-5 border-[var(--soft-teal)] bg-[#f4fbfa]">
-                <div className="flex flex-wrap items-start justify-between gap-4">
+              <section className="panel-surface overflow-hidden border-[var(--soft-teal)]">
+                {/* Arrival Readiness Banner */}
+                <div className="bg-[var(--slate)] text-white px-6 py-5 flex flex-wrap items-center justify-between gap-4">
                   <div className="flex items-start gap-3">
                     <CheckCircle2
                       aria-hidden="true"
-                      className="w-6 h-6 text-[var(--teal)] shrink-0 mt-0.5"
+                      className="w-6 h-6 text-[var(--soft-teal)] shrink-0 mt-0.5"
                     />
                     <div className="space-y-1">
-                      <h3 className="text-base font-bold text-[#175e5b]">
-                        Pembayaran Berhasil — Booking Lunas &amp; Terkonfirmasi
+                      <div className="text-[11px] uppercase tracking-[0.14em] text-[var(--soft-teal)] font-semibold">
+                        {data.reservation.status === "checked_in"
+                          ? "Sedang Menginap"
+                          : data.reservation.status === "checked_out"
+                          ? "Kunjungan Selesai"
+                          : "Pesanan Selesai · Siap Check-In"}
+                      </div>
+                      <h3 className="font-brand text-2xl sm:text-3xl leading-tight text-white">
+                        {data.reservation.status === "checked_in"
+                          ? `Selamat Beristirahat di Kamar ${data.reservation.room_number}`
+                          : data.reservation.status === "checked_out"
+                          ? "Terima Kasih Telah Menginap di Hotel Yeoyu"
+                          : "Pembayaran Lunas — Anda Siap Datang ke Hotel Yeoyu"}
                       </h3>
-                      <p className="text-xs text-[#264c4a] leading-relaxed">
-                        Terima kasih! Pembayaran sebesar{" "}
-                        <strong className="font-mono-code">
-                          {formatRupiah(latestPayment.amount)}
-                        </strong>{" "}
-                        telah dikonfirmasi pada{" "}
-                        <strong>
-                          {formatDateTimeId(
-                            latestPayment.paid_at || latestPayment.verified_at
-                          )}
-                        </strong>
-                        . Tunjukkan bukti ini saat tiba di Hotel Yeoyu.
-                      </p>
                     </div>
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={() => window.print()}
-                    className="no-print btn-primary text-xs py-2"
-                  >
-                    <Printer aria-hidden="true" className="w-3.5 h-3.5" />
-                    <span>Cetak Bukti Konfirmasi</span>
-                  </button>
+                  <div className="no-print flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleCopyText(
+                          "evoucher-link",
+                          `${window.location.origin}/pembayaran/${encodeURIComponent(
+                            data.reservation.booking_code
+                          )}`
+                        )
+                      }
+                      className="inline-flex items-center gap-1.5 rounded-[4px] border border-[var(--slate-border)] bg-[var(--slate-deep)] px-3 py-2 text-xs font-medium text-[#e6efef] hover:bg-[var(--slate-hover)] cursor-pointer"
+                    >
+                      {copiedKey === "evoucher-link" ? (
+                        <>
+                          <Check
+                            aria-hidden="true"
+                            className="w-3.5 h-3.5 text-[var(--soft-teal)]"
+                          />
+                          <span>Link Tersalin</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy aria-hidden="true" className="w-3.5 h-3.5" />
+                          <span>Salin Link E-Voucher</span>
+                        </>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => window.print()}
+                      className="btn-primary text-xs py-2"
+                    >
+                      <Printer aria-hidden="true" className="w-3.5 h-3.5" />
+                      <span>Cetak / Simpan E-Voucher</span>
+                    </button>
+                  </div>
                 </div>
 
-                <dl className="grid sm:grid-cols-2 gap-4 pt-4 border-t border-[var(--soft-teal)] text-xs">
-                  <div>
-                    <dt className="text-[var(--ink-secondary)]">ID Transaksi</dt>
-                    <dd className="mt-0.5 font-mono-code font-semibold text-[var(--slate)] break-all">
-                      {latestPayment.gateway_transaction_id ||
-                        latestPayment.gateway_order_id ||
-                        `PAY-${latestPayment.id}`}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt className="text-[var(--ink-secondary)]">
-                      Metode Pembayaran
-                    </dt>
-                    <dd className="mt-0.5 flex items-center gap-2">
-                      <PaymentMethodBadge
-                        method={latestPayment.payment_method}
-                      />
-                      {latestPayment.gateway_bank &&
-                        latestPayment.gateway_bank !== "qris" && (
-                          <span className="font-semibold text-[var(--slate)]">
-                            {GATEWAY_CHANNEL_LABELS[latestPayment.gateway_bank] ||
-                              latestPayment.bank_name_snapshot}
-                          </span>
+                {/* E-Voucher Ticket Body */}
+                <div className="p-6 bg-white grid md:grid-cols-12 gap-6 items-start">
+                  {/* Left: Check-In Pass & Payment Proof Metadata */}
+                  <div className="md:col-span-8 space-y-5">
+                    <div className="flex flex-wrap items-center justify-between gap-3 rounded-[6px] border border-[var(--soft-teal)] bg-[var(--soft-teal-tint)]/55 px-4 py-3.5">
+                      <div>
+                        <div className="text-[11px] uppercase tracking-[0.08em] text-[#175e5b] font-semibold inline-flex items-center gap-1.5">
+                          <Ticket aria-hidden="true" className="w-3.5 h-3.5" />
+                          <span>Kode Check-In / Booking</span>
+                        </div>
+                        <div className="font-mono-code text-2xl font-bold text-[var(--slate)] mt-0.5">
+                          {data.reservation.booking_code}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleCopyText(
+                            "booking-code",
+                            data.reservation.booking_code
+                          )
+                        }
+                        className="no-print btn-secondary text-xs py-1.5 px-2.5"
+                      >
+                        {copiedKey === "booking-code" ? (
+                          <>
+                            <Check
+                              aria-hidden="true"
+                              className="w-3.5 h-3.5 text-[var(--teal)]"
+                            />
+                            <span>Tersalin</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy aria-hidden="true" className="w-3.5 h-3.5" />
+                            <span>Salin Kode</span>
+                          </>
                         )}
-                    </dd>
-                  </div>
-                  {latestPayment.va_number && (
-                    <div>
-                      <dt className="text-[var(--ink-secondary)]">
-                        Virtual Account / Kode Bayar
-                      </dt>
-                      <dd className="mt-0.5 font-mono-code font-semibold text-[var(--slate)]">
-                        {latestPayment.biller_code
-                          ? `${latestPayment.biller_code} / `
-                          : ""}
-                        {latestPayment.va_number}
-                      </dd>
+                      </button>
                     </div>
-                  )}
-                  <div>
-                    <dt className="text-[var(--ink-secondary)]">Status</dt>
-                    <dd className="mt-0.5 font-semibold text-[#175e5b]">
-                      Berhasil / Lunas
-                    </dd>
+
+                    <dl className="grid sm:grid-cols-2 gap-4 text-xs">
+                      <div>
+                        <dt className="text-[var(--ink-secondary)]">
+                          Nama Tamu
+                        </dt>
+                        <dd className="mt-0.5 font-semibold text-sm text-[var(--slate)]">
+                          {data.reservation.guest_name}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt className="text-[var(--ink-secondary)]">
+                          Kamar Dipesan
+                        </dt>
+                        <dd className="mt-0.5 font-semibold text-sm text-[var(--slate)]">
+                          Kamar{" "}
+                          <span className="font-mono-code">
+                            {data.reservation.room_number}
+                          </span>{" "}
+                          ({data.reservation.room_type})
+                        </dd>
+                      </div>
+                      <div>
+                        <dt className="text-[var(--ink-secondary)]">
+                          Check-In
+                        </dt>
+                        <dd className="mt-0.5 font-semibold text-[var(--slate)] tabular-nums">
+                          {formatDateId(data.reservation.check_in_date)} · mulai
+                          14:00 WIB
+                        </dd>
+                      </div>
+                      <div>
+                        <dt className="text-[var(--ink-secondary)]">
+                          Check-Out
+                        </dt>
+                        <dd className="mt-0.5 font-semibold text-[var(--slate)] tabular-nums">
+                          {formatDateId(data.reservation.check_out_date)} ·
+                          maks. 12:00 WIB ({data.reservation.nights} malam)
+                        </dd>
+                      </div>
+                      <div>
+                        <dt className="text-[var(--ink-secondary)]">
+                          ID Transaksi Pembayaran
+                        </dt>
+                        <dd className="mt-0.5 font-mono-code font-semibold text-[var(--slate)] break-all">
+                          {latestPayment.gateway_transaction_id ||
+                            latestPayment.gateway_order_id ||
+                            `PAY-${latestPayment.id}`}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt className="text-[var(--ink-secondary)]">
+                          Metode &amp; Status Pembayaran
+                        </dt>
+                        <dd className="mt-0.5 flex flex-wrap items-center gap-1.5">
+                          <PaymentMethodBadge
+                            method={latestPayment.payment_method}
+                          />
+                          {latestPayment.gateway_bank &&
+                            latestPayment.gateway_bank !== "qris" && (
+                              <span className="font-semibold text-[var(--slate)]">
+                                {GATEWAY_CHANNEL_LABELS[
+                                  latestPayment.gateway_bank
+                                ] || latestPayment.bank_name_snapshot}
+                              </span>
+                            )}
+                          <span className="font-semibold text-[#175e5b]">
+                            · Lunas (
+                            {formatDateTimeId(
+                              latestPayment.paid_at || latestPayment.verified_at
+                            )}
+                            )
+                          </span>
+                        </dd>
+                      </div>
+                    </dl>
+
+                    {/* What to do next — Clear 3-step arrival guide */}
+                    <div className="pt-4 border-t border-[var(--border)] space-y-3">
+                      <h4 className="text-xs font-bold uppercase tracking-[0.08em] text-[var(--slate)]">
+                        Apa yang Harus Dilakukan Selanjutnya?
+                      </h4>
+                      <ol className="space-y-2.5 text-xs text-[#4A5759]">
+                        <li className="flex items-start gap-2.5">
+                          <span className="font-mono-code text-[11px] font-bold text-[#175e5b] bg-[var(--soft-teal-tint)] border border-[var(--soft-teal)] rounded-full w-5 h-5 flex items-center justify-center shrink-0 mt-0.5">
+                            1
+                          </span>
+                          <span>
+                            <strong>Simpan atau cetak E-Voucher ini</strong>{" "}
+                            (atau catat kode booking{" "}
+                            <span className="font-mono-code font-semibold text-[var(--slate)]">
+                              {data.reservation.booking_code}
+                            </span>
+                            ). Anda bisa membuka halaman ini kapan saja melalui
+                            menu <em>Cek Pesanan</em>.
+                          </span>
+                        </li>
+                        <li className="flex items-start gap-2.5">
+                          <span className="font-mono-code text-[11px] font-bold text-[#175e5b] bg-[var(--soft-teal-tint)] border border-[var(--soft-teal)] rounded-full w-5 h-5 flex items-center justify-center shrink-0 mt-0.5">
+                            2
+                          </span>
+                          <span>
+                            <strong>Datang langsung ke Hotel Yeoyu</strong> pada{" "}
+                            <strong>
+                              {formatDateId(data.reservation.check_in_date)}
+                            </strong>{" "}
+                            mulai pukul <strong>14:00 WIB</strong> di{" "}
+                            <strong>Jl. Ketenangan No. 28, Pusat Kota</strong>{" "}
+                            (Resepsionis buka 24 jam).
+                          </span>
+                        </li>
+                        <li className="flex items-start gap-2.5">
+                          <span className="font-mono-code text-[11px] font-bold text-[#175e5b] bg-[var(--soft-teal-tint)] border border-[var(--soft-teal)] rounded-full w-5 h-5 flex items-center justify-center shrink-0 mt-0.5">
+                            3
+                          </span>
+                          <span>
+                            <strong>
+                              Tunjukkan E-Voucher / Kode Booking &amp; KTP
+                            </strong>{" "}
+                            kepada Petugas Front Desk untuk langsung menerima
+                            kunci{" "}
+                            <strong>
+                              Kamar {data.reservation.room_number}
+                            </strong>{" "}
+                            tanpa perlu membayar lagi.
+                          </span>
+                        </li>
+                      </ol>
+                    </div>
                   </div>
-                </dl>
+
+                  {/* Right: Check-In QR & Hotel Location */}
+                  <div className="md:col-span-4 space-y-4 rounded-[6px] border border-[var(--border)] bg-[#FAF9F6] p-4 text-center">
+                    <div className="text-[11px] font-semibold uppercase tracking-[0.08em] text-[var(--slate)]">
+                      QR Check-In Front Desk
+                    </div>
+                    {data.checkinQrUrl ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img
+                        src={data.checkinQrUrl}
+                        alt={`QR Check-In ${data.reservation.booking_code}`}
+                        className="w-40 h-40 mx-auto rounded-[4px] border border-[var(--border)] bg-white p-2 object-contain"
+                      />
+                    ) : null}
+                    <div className="text-[11px] text-[var(--ink-secondary)] leading-relaxed">
+                      Tunjukkan QR ini atau sebutkan kode{" "}
+                      <span className="font-mono-code font-semibold text-[var(--slate)]">
+                        {data.reservation.booking_code}
+                      </span>{" "}
+                      saat tiba di lobi Hotel Yeoyu.
+                    </div>
+
+                    <div className="pt-3 border-t border-[var(--border)] text-left text-[11px] text-[#4A5759] space-y-1">
+                      <div className="inline-flex items-center gap-1.5 font-semibold text-[var(--slate)]">
+                        <MapPin
+                          aria-hidden="true"
+                          className="w-3.5 h-3.5 text-[var(--teal)]"
+                        />
+                        <span>Lokasi Hotel Yeoyu</span>
+                      </div>
+                      <p>Jl. Ketenangan No. 28, Pusat Kota</p>
+                      <p className="font-mono-code text-[var(--ink-secondary)]">
+                        Front Desk 24 Jam: +62 21 5500 2828
+                      </p>
+                    </div>
+
+                    <Link
+                      href="/"
+                      className="no-print btn-secondary w-full text-xs py-1.5"
+                    >
+                      Kembali ke Beranda Hotel
+                    </Link>
+                  </div>
+                </div>
               </section>
             )}
 

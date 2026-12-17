@@ -217,6 +217,18 @@ export function YeoyuLandingClient({
     null
   );
   const [copiedCode, setCopiedCode] = useState(false);
+  const [recentBookingCode, setRecentBookingCode] = useState<string | null>(
+    null
+  );
+
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem("yeoyu_recent_booking");
+      if (saved) setRecentBookingCode(saved);
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
 
   const hasDateFilter = Boolean(checkIn && checkOut && checkOut > checkIn);
 
@@ -410,6 +422,14 @@ export function YeoyuLandingClient({
 
       setConfirmation(payload);
       setGuestNotes("");
+      if (payload.booking_code) {
+        try {
+          localStorage.setItem("yeoyu_recent_booking", payload.booking_code);
+          setRecentBookingCode(payload.booking_code);
+        } catch {
+          // ignore storage errors
+        }
+      }
       // Refresh live rooms so the newly booked dates immediately lock out!
       await fetchRooms({ ci: checkIn, co: checkOut });
     } catch (err: unknown) {
@@ -487,10 +507,14 @@ export function YeoyuLandingClient({
 
           <div className="hidden md:flex items-center gap-5">
             <Link
-              href="/pembayaran"
+              href={
+                recentBookingCode
+                  ? `/pembayaran/${encodeURIComponent(recentBookingCode)}`
+                  : "/pembayaran"
+              }
               className="text-xs font-medium text-[#5A676A] hover:text-[var(--slate)] transition-colors"
             >
-              Cek Pembayaran
+              Cek Pesanan
             </Link>
             <Link
               href={staffHref || "/login"}
@@ -540,8 +564,15 @@ export function YeoyuLandingClient({
             </nav>
             <div className="pt-3 border-t border-[#E5E2DA] flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-4 text-xs text-[#5A676A]">
-                <Link href="/pembayaran" className="hover:text-[var(--slate)]">
-                  Cek Pembayaran
+                <Link
+                  href={
+                    recentBookingCode
+                      ? `/pembayaran/${encodeURIComponent(recentBookingCode)}`
+                      : "/pembayaran"
+                  }
+                  className="hover:text-[var(--slate)]"
+                >
+                  Cek Pesanan / E-Voucher
                 </Link>
                 <Link
                   href={staffHref || "/login"}
@@ -561,6 +592,43 @@ export function YeoyuLandingClient({
           </div>
         )}
       </header>
+
+      {/* Quick Return Banner for Guests Who Already Booked on This Browser */}
+      {recentBookingCode && (
+        <div className="bg-[#EAF5F4] border-b border-[#B9DEDA] text-[#175E5B]">
+          <div className="max-w-6xl mx-auto px-5 sm:px-8 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span>
+              Pesanan terakhir Anda:{" "}
+              <strong className="font-mono-code text-[var(--slate)]">
+                {recentBookingCode}
+              </strong>
+            </span>
+            <div className="flex items-center gap-3">
+              <Link
+                href={`/pembayaran/${encodeURIComponent(recentBookingCode)}`}
+                className="font-semibold text-[var(--teal)] hover:underline"
+              >
+                Lihat Status &amp; E-Voucher Check-In →
+              </Link>
+              <button
+                type="button"
+                aria-label="Sembunyikan info pesanan terakhir"
+                onClick={() => {
+                  setRecentBookingCode(null);
+                  try {
+                    localStorage.removeItem("yeoyu_recent_booking");
+                  } catch {
+                    // ignore
+                  }
+                }}
+                className="p-0.5 rounded hover:bg-[#d7eeec] cursor-pointer"
+              >
+                <X aria-hidden="true" className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       <main>
         {/* 1. ARCHITECTURAL FULL-BLEED HERO */}
