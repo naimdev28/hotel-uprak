@@ -111,9 +111,15 @@ export async function GET(request: Request) {
        FROM reservations r
        JOIN rooms rm ON rm.id = r.room_id
        LEFT JOIN users u ON u.id = r.handled_by
-       LEFT JOIN payments p ON p.id = (
-         SELECT MAX(p2.id) FROM payments p2 WHERE p2.reservation_id = r.id
-       )
+       LEFT JOIN (
+         SELECT p1.reservation_id, p1.status, p1.payment_method
+         FROM payments p1
+         INNER JOIN (
+           SELECT reservation_id, MAX(id) AS max_id
+           FROM payments
+           GROUP BY reservation_id
+         ) latest ON latest.max_id = p1.id
+       ) p ON p.reservation_id = r.id
        ${whereSql}
        ORDER BY r.check_in_date DESC, r.id DESC
        LIMIT 25`,
@@ -189,7 +195,8 @@ export async function GET(request: Request) {
       revenueByPaymentMethod,
       recentTransactions,
     });
-  } catch {
+  } catch (err: unknown) {
+    console.error("GET /api/reports error:", err);
     return NextResponse.json(
       { error: "Gagal memuat laporan operasional." },
       { status: 500 }

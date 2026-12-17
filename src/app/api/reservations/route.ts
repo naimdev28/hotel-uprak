@@ -36,9 +36,15 @@ export async function GET() {
        FROM reservations r
        JOIN rooms rm ON rm.id = r.room_id
        LEFT JOIN users u ON u.id = r.handled_by
-       LEFT JOIN payments p ON p.id = (
-         SELECT MAX(p2.id) FROM payments p2 WHERE p2.reservation_id = r.id
-       )
+       LEFT JOIN (
+         SELECT p1.id, p1.reservation_id, p1.status, p1.payment_method, p1.proof_url
+         FROM payments p1
+         INNER JOIN (
+           SELECT reservation_id, MAX(id) AS max_id
+           FROM payments
+           GROUP BY reservation_id
+         ) latest ON latest.max_id = p1.id
+       ) p ON p.reservation_id = r.id
        ORDER BY r.created_at DESC, r.id DESC`
     );
     return NextResponse.json({ reservations });
