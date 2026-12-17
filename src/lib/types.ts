@@ -8,6 +8,17 @@ export type ReservationStatus =
   | "checked_out"
   | "cancelled";
 
+export type PaymentMethod = "qris" | "bank_transfer";
+export type PaymentStatus =
+  | "unpaid"
+  | "pending_verification"
+  | "paid"
+  | "rejected";
+export type PaymentRecordStatus =
+  | "pending_verification"
+  | "paid"
+  | "rejected";
+
 export interface SessionUser {
   id: number;
   name: string;
@@ -56,5 +67,62 @@ export interface ReservationRecord {
   notes: string | null;
   handled_by: number | null;
   handled_by_name: string | null;
+  created_at: string;
+  payment_id?: number | null;
+  payment_status?: PaymentStatus;
+  payment_method?: PaymentMethod | null;
+  payment_proof_url?: string | null;
+}
+
+export interface PaymentSettingsRecord {
+  id: number;
+  qris_image_url: string | null;
+  qris_pathname: string | null;
+  qris_merchant_name: string | null;
+  qris_notes: string | null;
+  is_qris_active: number;
+  updated_by: number | null;
+  updated_at: string | null;
+}
+
+export interface BankAccountRecord {
+  id: number;
+  bank_name: string;
+  account_number: string;
+  account_holder: string;
+  is_active: number;
+  created_by: number | null;
+  created_at: string;
+  updated_at?: string;
+}
+
+export interface PaymentRecord {
+  id: number;
+  reservation_id: number;
+  booking_code: string;
+  guest_name: string;
+  guest_phone: string;
+  room_number: string;
+  room_type: RoomType;
+  check_in_date: string;
+  check_out_date: string;
+  nights: number;
+  reservation_status: ReservationStatus;
+  payment_method: PaymentMethod;
+  bank_account_id: number | null;
+  bank_name_snapshot: string | null;
+  account_number_snapshot: string | null;
+  account_holder_snapshot: string | null;
+  amount: number;
+  payer_name: string | null;
+  proof_url: string;
+  proof_pathname: string | null;
+  proof_content_type: string | null;
+  status: PaymentRecordStatus;
+  notes: string | null;
+  verification_note: string | null;
+  verified_by: number | null;
+  verified_by_name: string | null;
+  verified_at: string | null;
   created_at: string;
 }

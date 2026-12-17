@@ -28,10 +28,17 @@ export async function GET() {
          r.notes,
          r.handled_by,
          u.name AS handled_by_name,
-         r.created_at
+         r.created_at,
+         p.id AS payment_id,
+         COALESCE(p.status, 'unpaid') AS payment_status,
+         p.payment_method,
+         p.proof_url AS payment_proof_url
        FROM reservations r
        JOIN rooms rm ON rm.id = r.room_id
        LEFT JOIN users u ON u.id = r.handled_by
+       LEFT JOIN payments p ON p.id = (
+         SELECT MAX(p2.id) FROM payments p2 WHERE p2.reservation_id = r.id
+       )
        ORDER BY r.created_at DESC, r.id DESC`
     );
     return NextResponse.json({ reservations });

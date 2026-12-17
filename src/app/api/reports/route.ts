@@ -23,6 +23,20 @@ interface SummaryRow {
   cancelled_stays: number;
 }
 
+interface PaymentSummaryRow {
+  verified_revenue: number;
+  pending_revenue: number;
+  paid_count: number;
+  pending_count: number;
+  rejected_count: number;
+}
+
+interface PaymentMethodRow {
+  payment_method: string;
+  total_transactions: number;
+  total_revenue: number;
+}
+
 export async function GET(request: Request) {
   const session = await getSession();
   if (!session || (session.role !== "manajer" && session.role !== "admin")) {
@@ -91,13 +105,44 @@ export async function GET(request: Request) {
          r.nights,
          r.total_price,
          r.status,
-         u.name AS handled_by_name
+         u.name AS handled_by_name,
+         COALESCE(p.status, 'unpaid') AS payment_status,
+         p.payment_method
        FROM reservations r
        JOIN rooms rm ON rm.id = r.room_id
        LEFT JOIN users u ON u.id = r.handled_by
+       LEFT JOIN payments p ON p.id = (
+         SELECT MAX(p2.id) FROM payments p2 WHERE p2.reservation_id = r.id
+       )
        ${whereSql}
        ORDER BY r.check_in_date DESC, r.id DESC
        LIMIT 25`,
+      params
+    );
+
+    const paymentSummaryRows = await query<PaymentSummaryRow>(
+      `SELECT
+         COALESCE(SUM(CASE WHEN p.status = 'paid' THEN p.amount ELSE 0 END), 0) AS verified_revenue,
+         COALESCE(SUM(CASE WHEN p.status = 'pending_verification' THEN p.amount ELSE 0 END), 0) AS pending_revenue,
+         COALESCE(SUM(CASE WHEN p.status = 'paid' THEN 1 ELSE 0 END), 0) AS paid_count,
+         COALESCE(SUM(CASE WHEN p.status = 'pending_verification' THEN 1 ELSE 0 END), 0) AS pending_count,
+         COALESCE(SUM(CASE WHEN p.status = 'rejected' THEN 1 ELSE 0 END), 0) AS rejected_count
+       FROM payments p
+       JOIN reservations r ON r.id = p.reservation_id
+       ${whereSql}`,
+      params
+    );
+
+    const revenueByPaymentMethod = await query<PaymentMethodRow>(
+      `SELECT
+         p.payment_method,
+         COUNT(*) AS total_transactions,
+         COALESCE(SUM(p.amount), 0) AS total_revenue
+       FROM payments p
+       JOIN reservations r ON r.id = p.reservation_id
+       WHERE p.status = 'paid' ${whereClauses.length > 0 ? `AND ${whereClauses.join(" AND ")}` : ""}
+       GROUP BY p.payment_method
+       ORDER BY total_revenue DESC`,
       params
     );
 
@@ -134,6 +179,14 @@ export async function GET(request: Request) {
         cancelled_stays: 0,
       },
       revenueByType,
+      paymentSummary: paymentSummaryRows[0] || {
+        verified_revenue: 0,
+        pending_revenue: 0,
+        paid_count: 0,
+        pending_count: 0,
+        rejected_count: 0,
+      },
+      revenueByPaymentMethod,
       recentTransactions,
     });
   } catch {

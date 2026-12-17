@@ -4,9 +4,11 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
+  BadgeCheck,
   BedDouble,
   CalendarDays,
   ClipboardList,
+  CreditCard,
   FileBarChart2,
   LogOut,
   Menu,
@@ -26,6 +28,7 @@ function getNavForRole(role: SessionUser["role"]): NavItem[] {
   if (role === "admin") {
     return [
       { href: "/admin", label: "Master Data Kamar", icon: BedDouble },
+      { href: "/admin/payments", label: "Manajemen Pembayaran", icon: CreditCard },
       { href: "/admin/users", label: "Staf & Hak Akses", icon: Users },
     ];
   }
@@ -36,6 +39,7 @@ function getNavForRole(role: SessionUser["role"]): NavItem[] {
   }
   return [
     { href: "/petugas", label: "Front Desk & Reservasi", icon: ClipboardList },
+    { href: "/petugas/payments", label: "Verifikasi Pembayaran", icon: BadgeCheck },
   ];
 }
 

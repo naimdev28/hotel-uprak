@@ -5,7 +5,10 @@ import {
   AlertCircle,
   Banknote,
   BedDouble,
+  CheckCircle2,
   ClipboardList,
+  Clock,
+  CreditCard,
   DoorOpen,
   Layers,
   Printer,
@@ -16,7 +19,12 @@ import {
   X,
 } from "lucide-react";
 import { AppShell } from "./AppShell";
-import { ReservationStatusBadge, RoomTypeLabel } from "./StatusBadge";
+import {
+  PaymentMethodBadge,
+  PaymentStatusBadge,
+  ReservationStatusBadge,
+  RoomTypeLabel,
+} from "./StatusBadge";
 import {
   BoutiqueSuiteIllustration,
   OccupancyDonutChart,
@@ -24,7 +32,12 @@ import {
   TablePagination,
 } from "./RoomVisuals";
 import { formatDateId, formatRupiah } from "@/lib/format";
-import type { ReservationStatus, SessionUser } from "@/lib/types";
+import type {
+  PaymentMethod,
+  PaymentStatus,
+  ReservationStatus,
+  SessionUser,
+} from "@/lib/types";
 
 const PAGE_SIZE = 10;
 
@@ -51,6 +64,18 @@ interface ReportPayload {
     total_nights: number;
     total_revenue: number;
   }[];
+  paymentSummary?: {
+    verified_revenue: number;
+    pending_revenue: number;
+    paid_count: number;
+    pending_count: number;
+    rejected_count: number;
+  };
+  revenueByPaymentMethod?: {
+    payment_method: PaymentMethod;
+    total_transactions: number;
+    total_revenue: number;
+  }[];
   recentTransactions: {
     id: number;
     booking_code: string;
@@ -63,6 +88,8 @@ interface ReportPayload {
     total_price: number;
     status: ReservationStatus;
     handled_by_name: string | null;
+    payment_status?: PaymentStatus;
+    payment_method?: PaymentMethod | null;
   }[];
 }
 
@@ -550,6 +577,118 @@ export function ManajerReportsView({ user }: { user: SessionUser }) {
           </section>
         </div>
 
+        {/* PAYMENT REVENUE BREAKDOWN SECTION */}
+        <section
+          aria-label="Laporan pendapatan berdasarkan verifikasi pembayaran"
+          className="panel-surface overflow-hidden"
+        >
+          <div className="px-4 py-3.5 border-b border-[var(--border)] bg-[var(--surface-muted)] flex flex-wrap items-center justify-between gap-2">
+            <div className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-[0.07em] text-[var(--slate)]">
+              <CreditCard
+                aria-hidden="true"
+                className="w-3.5 h-3.5 text-[var(--teal)]"
+              />
+              <span>Laporan Pendapatan Pembayaran (QRIS &amp; Transfer Bank)</span>
+            </div>
+            <span className="text-[11px] text-[var(--ink-secondary)]">
+              Berdasarkan bukti pembayaran yang diverifikasi petugas
+            </span>
+          </div>
+
+          <div className="grid lg:grid-cols-12 divide-y lg:divide-y-0 lg:divide-x divide-[var(--border)]">
+            <div className="lg:col-span-5 p-5 grid grid-cols-1 sm:grid-cols-2 gap-5">
+              <div className="space-y-1">
+                <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--ink-secondary)]">
+                  <CheckCircle2
+                    aria-hidden="true"
+                    className="w-3.5 h-3.5 text-[var(--teal)]"
+                  />
+                  <span>Pendapatan Lunas</span>
+                </div>
+                <div className="font-mono-code text-xl font-bold text-[#175e5b]">
+                  {loading
+                    ? "—"
+                    : formatRupiah(
+                        Number(data?.paymentSummary?.verified_revenue || 0)
+                      )}
+                </div>
+                <div className="text-[11px] text-[var(--ink-secondary)] tabular-nums">
+                  {Number(data?.paymentSummary?.paid_count || 0)} transaksi
+                  terverifikasi
+                </div>
+              </div>
+
+              <div className="space-y-1">
+                <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--ink-secondary)]">
+                  <Clock
+                    aria-hidden="true"
+                    className="w-3.5 h-3.5 text-[#d69e2e]"
+                  />
+                  <span>Menunggu Verifikasi</span>
+                </div>
+                <div className="font-mono-code text-xl font-bold text-[#8a580c]">
+                  {loading
+                    ? "—"
+                    : formatRupiah(
+                        Number(data?.paymentSummary?.pending_revenue || 0)
+                      )}
+                </div>
+                <div className="text-[11px] text-[var(--ink-secondary)] tabular-nums">
+                  {Number(data?.paymentSummary?.pending_count || 0)} menunggu ·{" "}
+                  {Number(data?.paymentSummary?.rejected_count || 0)} ditolak
+                </div>
+              </div>
+            </div>
+
+            <div className="lg:col-span-7 p-5 space-y-3">
+              <div className="text-xs font-semibold text-[var(--slate)]">
+                Rincian Pendapatan Lunas per Metode Pembayaran
+              </div>
+              <div className="grid sm:grid-cols-2 gap-4">
+                {(["qris", "bank_transfer"] as PaymentMethod[]).map((m) => {
+                  const row = (data?.revenueByPaymentMethod || []).find(
+                    (r) => r.payment_method === m
+                  );
+                  const totalVerified = Number(
+                    data?.paymentSummary?.verified_revenue || 0
+                  );
+                  const methodRev = Number(row?.total_revenue || 0);
+                  const pct =
+                    totalVerified > 0
+                      ? Math.round((methodRev / totalVerified) * 100)
+                      : 0;
+                  return (
+                    <div
+                      key={m}
+                      className="rounded-[6px] border border-[var(--border)] bg-[var(--surface-muted)] p-3.5 space-y-2"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <PaymentMethodBadge method={m} />
+                        <span className="font-mono-code text-[11px] text-[var(--ink-secondary)]">
+                          {Number(row?.total_transactions || 0)} lunas ({pct}%)
+                        </span>
+                      </div>
+                      <div className="font-mono-code text-base font-bold text-[var(--slate)]">
+                        {loading ? "—" : formatRupiah(methodRev)}
+                      </div>
+                      <div className="h-1.5 rounded-[2px] bg-[#e2e8e8] overflow-hidden">
+                        <div
+                          className={
+                            m === "qris"
+                              ? "h-full bg-[#278c88]"
+                              : "h-full bg-[#2b6cb0]"
+                          }
+                          style={{ width: `${pct}%` }}
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        </section>
+
         {/* BOTTOM TRANSACTIONS TABLE PANEL */}
         <section className="panel-surface overflow-hidden">
           <div className="px-4 py-3.5 border-b border-[var(--border)] bg-[var(--surface-muted)]">
@@ -594,6 +733,9 @@ export function ManajerReportsView({ user }: { user: SessionUser }) {
                       <th scope="col" className="py-3 px-4">
                         Status
                       </th>
+                      <th scope="col" className="py-3 px-4">
+                        Pembayaran
+                      </th>
                       <th scope="col" className="py-3 px-4 text-right">
                         Total
                       </th>
@@ -602,7 +744,7 @@ export function ManajerReportsView({ user }: { user: SessionUser }) {
                   <tbody className="divide-y divide-[var(--border)]">
                     {loading ? (
                       <tr>
-                        <td colSpan={7} className="py-4 px-4">
+                        <td colSpan={8} className="py-4 px-4">
                           <div className="h-4 bg-[#e8eeee] rounded-[4px] animate-pulse" />
                         </td>
                       </tr>
@@ -641,6 +783,16 @@ export function ManajerReportsView({ user }: { user: SessionUser }) {
                           </td>
                           <td className="py-3.5 px-4 whitespace-nowrap">
                             <ReservationStatusBadge status={tx.status} />
+                          </td>
+                          <td className="py-3.5 px-4 whitespace-nowrap">
+                            <div className="flex flex-col items-start gap-1">
+                              <PaymentStatusBadge
+                                status={tx.payment_status || "unpaid"}
+                              />
+                              {tx.payment_method && (
+                                <PaymentMethodBadge method={tx.payment_method} />
+                              )}
+                            </div>
                           </td>
                           <td className="py-3.5 px-4 text-right font-mono-code text-xs font-semibold text-[var(--slate)] whitespace-nowrap">
                             {formatRupiah(tx.total_price)}

@@ -1,4 +1,10 @@
-import type { ReservationStatus, RoomStatus, UserRole } from "./types";
+import type {
+  PaymentMethod,
+  PaymentStatus,
+  ReservationStatus,
+  RoomStatus,
+  UserRole,
+} from "./types";
 
 export function formatRupiah(amount: number): string {
   return new Intl.NumberFormat("id-ID", {
@@ -16,6 +22,20 @@ export function formatDateId(dateStr: string): string {
     day: "2-digit",
     month: "short",
     year: "numeric",
+  }).format(d);
+}
+
+export function formatDateTimeId(dateStr?: string | null): string {
+  if (!dateStr) return "-";
+  const normalized = dateStr.includes("T") ? dateStr : dateStr.replace(" ", "T");
+  const d = new Date(normalized);
+  if (Number.isNaN(d.getTime())) return dateStr;
+  return new Intl.DateTimeFormat("id-ID", {
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
   }).format(d);
 }
 
@@ -37,4 +57,16 @@ export const RESERVATION_STATUS_LABELS: Record<ReservationStatus, string> = {
   checked_in: "Check-In",
   checked_out: "Check-Out",
   cancelled: "Dibatalkan",
+};
+
+export const PAYMENT_METHOD_LABELS: Record<PaymentMethod, string> = {
+  qris: "QRIS",
+  bank_transfer: "Transfer Bank",
+};
+
+export const PAYMENT_STATUS_LABELS: Record<PaymentStatus, string> = {
+  unpaid: "Belum Dibayar",
+  pending_verification: "Menunggu Verifikasi",
+  paid: "Lunas",
+  rejected: "Ditolak",
 };

@@ -5,9 +5,13 @@ import {
   Activity,
   AlertCircle,
   BedDouble,
+  Check,
   CheckCircle2,
   Clock,
+  Copy,
+  CreditCard,
   DoorOpen,
+  ExternalLink,
   FileText,
   Layers,
   LogIn,
@@ -24,6 +28,7 @@ import {
 } from "lucide-react";
 import { AppShell } from "./AppShell";
 import {
+  PaymentStatusBadge,
   ReservationStatusBadge,
   RoomStatusBadge,
   RoomTypeLabel,
@@ -96,6 +101,7 @@ export function PetugasOperationsView({ user }: { user: SessionUser }) {
   const [selectedFolio, setSelectedFolio] = useState<ReservationRecord | null>(
     null
   );
+  const [copiedPayLink, setCopiedPayLink] = useState(false);
 
   const [form, setForm] = useState({
     room_id: "",
@@ -1367,7 +1373,12 @@ export function PetugasOperationsView({ user }: { user: SessionUser }) {
                                     {formatRupiah(r.total_price)}
                                   </td>
                                   <td className="py-3.5 px-4 whitespace-nowrap">
-                                    <ReservationStatusBadge status={r.status} />
+                                    <div className="flex flex-col items-start gap-1">
+                                      <ReservationStatusBadge status={r.status} />
+                                      <PaymentStatusBadge
+                                        status={r.payment_status || "unpaid"}
+                                      />
+                                    </div>
                                   </td>
                                   <td className="py-3.5 px-4 text-right whitespace-nowrap">
                                     {isConfirming ? (
@@ -1593,12 +1604,75 @@ export function PetugasOperationsView({ user }: { user: SessionUser }) {
                 </button>
               </div>
 
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-medium text-[var(--ink-secondary)]">
-                  Status Menginap
-                </span>
-                <ReservationStatusBadge status={selectedFolio.status} />
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-medium text-[var(--ink-secondary)]">
+                    Status Menginap
+                  </span>
+                  <ReservationStatusBadge status={selectedFolio.status} />
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-medium text-[var(--ink-secondary)]">
+                    Status Pembayaran
+                  </span>
+                  <PaymentStatusBadge
+                    status={selectedFolio.payment_status || "unpaid"}
+                  />
+                </div>
               </div>
+
+              {selectedFolio.status !== "cancelled" && (
+                <div className="no-print rounded-[6px] border border-[var(--soft-teal)] bg-[var(--soft-teal-tint)]/60 px-3.5 py-3 space-y-2">
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-[#175e5b]">
+                    <CreditCard aria-hidden="true" className="w-3.5 h-3.5" />
+                    <span>Link Pembayaran Tamu (QRIS / Transfer Bank)</span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const payUrl = `${window.location.origin}/pembayaran/${encodeURIComponent(
+                          selectedFolio.booking_code
+                        )}`;
+                        try {
+                          await navigator.clipboard.writeText(payUrl);
+                          setCopiedPayLink(true);
+                          setTimeout(() => setCopiedPayLink(false), 2000);
+                        } catch {
+                          // ignore clipboard error
+                        }
+                      }}
+                      className="inline-flex items-center gap-1 rounded-[4px] border border-[var(--border-strong)] bg-white px-2.5 py-1 text-xs font-medium text-[var(--slate)] hover:bg-[var(--bg-canvas)] cursor-pointer"
+                    >
+                      {copiedPayLink ? (
+                        <>
+                          <Check
+                            aria-hidden="true"
+                            className="w-3 h-3 text-[var(--teal)]"
+                          />
+                          <span>Link Tersalin</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy aria-hidden="true" className="w-3 h-3" />
+                          <span>Salin Link Bayar</span>
+                        </>
+                      )}
+                    </button>
+                    <a
+                      href={`/pembayaran/${encodeURIComponent(
+                        selectedFolio.booking_code
+                      )}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 rounded-[4px] bg-[var(--teal)] px-2.5 py-1 text-xs font-semibold text-white hover:bg-[var(--teal-hover)]"
+                    >
+                      <span>Buka Portal</span>
+                      <ExternalLink aria-hidden="true" className="w-3 h-3" />
+                    </a>
+                  </div>
+                </div>
+              )}
 
               <dl className="divide-y divide-[var(--border)] border-y border-[var(--border)] text-sm">
                 <div className="py-3 flex justify-between gap-4">

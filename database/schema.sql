@@ -48,3 +48,52 @@ CREATE TABLE IF NOT EXISTS reservations (
   CONSTRAINT fk_reservations_room FOREIGN KEY (room_id) REFERENCES rooms(id) ON DELETE RESTRICT,
   CONSTRAINT fk_reservations_user FOREIGN KEY (handled_by) REFERENCES users(id) ON DELETE SET NULL
 ) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS payment_settings (
+  id INT PRIMARY KEY DEFAULT 1,
+  qris_image_url TEXT NULL,
+  qris_pathname VARCHAR(255) NULL,
+  qris_merchant_name VARCHAR(120) NULL,
+  qris_notes TEXT NULL,
+  is_qris_active TINYINT(1) NOT NULL DEFAULT 0,
+  updated_by INT NULL,
+  updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  CONSTRAINT fk_payment_settings_user FOREIGN KEY (updated_by) REFERENCES users(id) ON DELETE SET NULL
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS bank_accounts (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  bank_name VARCHAR(100) NOT NULL,
+  account_number VARCHAR(60) NOT NULL,
+  account_holder VARCHAR(120) NOT NULL,
+  is_active TINYINT(1) NOT NULL DEFAULT 1,
+  created_by INT NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  CONSTRAINT fk_bank_accounts_user FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS payments (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  reservation_id INT NOT NULL,
+  payment_method ENUM('qris', 'bank_transfer') NOT NULL,
+  bank_account_id INT NULL,
+  bank_name_snapshot VARCHAR(100) NULL,
+  account_number_snapshot VARCHAR(60) NULL,
+  account_holder_snapshot VARCHAR(120) NULL,
+  amount INT NOT NULL,
+  payer_name VARCHAR(120) NULL,
+  proof_url TEXT NOT NULL,
+  proof_pathname VARCHAR(255) NULL,
+  proof_content_type VARCHAR(100) NULL,
+  status ENUM('pending_verification', 'paid', 'rejected') NOT NULL DEFAULT 'pending_verification',
+  notes TEXT NULL,
+  verification_note TEXT NULL,
+  verified_by INT NULL,
+  verified_at TIMESTAMP NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  CONSTRAINT fk_payments_reservation FOREIGN KEY (reservation_id) REFERENCES reservations(id) ON DELETE CASCADE,
+  CONSTRAINT fk_payments_bank FOREIGN KEY (bank_account_id) REFERENCES bank_accounts(id) ON DELETE SET NULL,
+  CONSTRAINT fk_payments_verifier FOREIGN KEY (verified_by) REFERENCES users(id) ON DELETE SET NULL
+) ENGINE=InnoDB;
