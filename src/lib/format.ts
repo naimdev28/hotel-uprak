@@ -1,0 +1,40 @@
+import type { ReservationStatus, RoomStatus, UserRole } from "./types";
+
+export function formatRupiah(amount: number): string {
+  return new Intl.NumberFormat("id-ID", {
+    style: "currency",
+    currency: "IDR",
+    maximumFractionDigits: 0,
+  }).format(amount);
+}
+
+export function formatDateId(dateStr: string): string {
+  if (!dateStr) return "-";
+  const d = new Date(dateStr.includes("T") ? dateStr : `${dateStr}T00:00:00`);
+  if (Number.isNaN(d.getTime())) return dateStr;
+  return new Intl.DateTimeFormat("id-ID", {
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+  }).format(d);
+}
+
+export const ROLE_LABELS: Record<UserRole, string> = {
+  admin: "Admin",
+  manajer: "Manajer",
+  petugas: "Petugas",
+};
+
+export const ROOM_STATUS_LABELS: Record<RoomStatus, string> = {
+  available: "Tersedia",
+  occupied: "Terisi",
+  cleaning: "Pembersihan",
+  maintenance: "Perbaikan",
+};
+
+export const RESERVATION_STATUS_LABELS: Record<ReservationStatus, string> = {
+  reserved: "Dipesan",
+  checked_in: "Check-In",
+  checked_out: "Check-Out",
+  cancelled: "Dibatalkan",
+};
