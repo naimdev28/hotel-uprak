@@ -4,9 +4,19 @@ const globalForDb = globalThis as unknown as {
   hotelPool?: mysql.Pool;
 };
 
+function shouldUseSsl(host: string, url?: URL): boolean {
+  if (process.env.DB_SSL === "false") return false;
+  if (process.env.DB_SSL === "true") return true;
+  if (url?.searchParams.get("ssl") || url?.searchParams.get("sslmode")) {
+    return url.searchParams.get("ssl") !== "false" && url.searchParams.get("sslmode") !== "disable";
+  }
+  return host.endsWith(".tidbcloud.com");
+}
+
 function getPoolOptions(): mysql.PoolOptions {
   const connectionUrl =
     process.env.DATABASE_URL ||
+    process.env.TIDB_URL ||
     process.env.MYSQL_PUBLIC_URL ||
     process.env.MYSQL_URL;
 
@@ -21,23 +31,35 @@ function getPoolOptions(): mysql.PoolOptions {
 
   if (connectionUrl) {
     const parsed = new URL(connectionUrl);
+    const host = parsed.hostname;
+    const ssl = shouldUseSsl(host, parsed)
+      ? { minVersion: "TLSv1.2" as const, rejectUnauthorized: true }
+      : undefined;
+
     return {
       ...baseOptions,
-      host: parsed.hostname,
+      host,
       port: Number(parsed.port || 3306),
       user: decodeURIComponent(parsed.username),
       password: decodeURIComponent(parsed.password),
-      database: parsed.pathname.replace(/^\//, "") || "railway",
+      database: parsed.pathname.replace(/^\//, "") || "test",
+      ...(ssl ? { ssl } : {}),
     };
   }
 
+  const host = process.env.DB_HOST || process.env.MYSQLHOST || "127.0.0.1";
+  const ssl = shouldUseSsl(host)
+    ? { minVersion: "TLSv1.2" as const, rejectUnauthorized: true }
+    : undefined;
+
   return {
     ...baseOptions,
-    host: process.env.DB_HOST || process.env.MYSQLHOST || "127.0.0.1",
+    host,
     port: Number(process.env.DB_PORT || process.env.MYSQLPORT || 3306),
     user: process.env.DB_USER || process.env.MYSQLUSER || "root",
     password: process.env.DB_PASSWORD || process.env.MYSQLPASSWORD || "",
     database: process.env.DB_NAME || process.env.MYSQLDATABASE || "hotel_uprak",
+    ...(ssl ? { ssl } : {}),
   };
 }
 

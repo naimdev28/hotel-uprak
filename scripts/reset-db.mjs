@@ -21,29 +21,47 @@ function loadEnvFile() {
 
 loadEnvFile();
 
+function shouldUseSsl(host, parsedUrl) {
+  if (process.env.DB_SSL === "false") return false;
+  if (process.env.DB_SSL === "true") return true;
+  if (parsedUrl?.searchParams.get("ssl") || parsedUrl?.searchParams.get("sslmode")) {
+    return parsedUrl.searchParams.get("ssl") !== "false" && parsedUrl.searchParams.get("sslmode") !== "disable";
+  }
+  return host.endsWith(".tidbcloud.com");
+}
+
 function getDbConfig() {
   const connectionUrl =
     process.env.DATABASE_URL ||
+    process.env.TIDB_URL ||
     process.env.MYSQL_PUBLIC_URL ||
     process.env.MYSQL_URL;
 
   if (connectionUrl) {
     const parsed = new URL(connectionUrl);
+    const host = parsed.hostname;
     return {
-      host: parsed.hostname,
+      host,
       port: Number(parsed.port || 3306),
       user: decodeURIComponent(parsed.username),
       password: decodeURIComponent(parsed.password),
-      database: parsed.pathname.replace(/^\//, "") || "railway",
+      database: parsed.pathname.replace(/^\//, "") || "test",
+      ...(shouldUseSsl(host, parsed)
+        ? { ssl: { minVersion: "TLSv1.2", rejectUnauthorized: true } }
+        : {}),
     };
   }
 
+  const host = process.env.DB_HOST || process.env.MYSQLHOST || "127.0.0.1";
   return {
-    host: process.env.DB_HOST || process.env.MYSQLHOST || "127.0.0.1",
+    host,
     port: Number(process.env.DB_PORT || process.env.MYSQLPORT || 3306),
     user: process.env.DB_USER || process.env.MYSQLUSER || "root",
     password: process.env.DB_PASSWORD || process.env.MYSQLPASSWORD || "",
     database: process.env.DB_NAME || process.env.MYSQLDATABASE || "hotel_uprak",
+    ...(shouldUseSsl(host)
+      ? { ssl: { minVersion: "TLSv1.2", rejectUnauthorized: true } }
+      : {}),
   };
 }
 

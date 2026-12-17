@@ -22,30 +22,48 @@ function loadEnvFile() {
 
 loadEnvFile();
 
+function shouldUseSsl(host, parsedUrl) {
+  if (process.env.DB_SSL === "false") return false;
+  if (process.env.DB_SSL === "true") return true;
+  if (parsedUrl?.searchParams.get("ssl") || parsedUrl?.searchParams.get("sslmode")) {
+    return parsedUrl.searchParams.get("ssl") !== "false" && parsedUrl.searchParams.get("sslmode") !== "disable";
+  }
+  return host.endsWith(".tidbcloud.com");
+}
+
 function getDbConfig() {
   const connectionUrl =
     process.env.DATABASE_URL ||
+    process.env.TIDB_URL ||
     process.env.MYSQL_PUBLIC_URL ||
     process.env.MYSQL_URL;
 
   if (connectionUrl) {
     const parsed = new URL(connectionUrl);
+    const host = parsed.hostname;
     return {
-      host: parsed.hostname,
+      host,
       port: Number(parsed.port || 3306),
       user: decodeURIComponent(parsed.username),
       password: decodeURIComponent(parsed.password),
-      database: parsed.pathname.replace(/^\//, "") || "railway",
+      database: parsed.pathname.replace(/^\//, "") || "test",
+      ssl: shouldUseSsl(host, parsed)
+        ? { minVersion: "TLSv1.2", rejectUnauthorized: true }
+        : undefined,
       fromUrl: true,
     };
   }
 
+  const host = process.env.DB_HOST || process.env.MYSQLHOST || "127.0.0.1";
   return {
-    host: process.env.DB_HOST || process.env.MYSQLHOST || "127.0.0.1",
+    host,
     port: Number(process.env.DB_PORT || process.env.MYSQLPORT || 3306),
     user: process.env.DB_USER || process.env.MYSQLUSER || "root",
     password: process.env.DB_PASSWORD || process.env.MYSQLPASSWORD || "",
     database: process.env.DB_NAME || process.env.MYSQLDATABASE || "hotel_uprak",
+    ssl: shouldUseSsl(host)
+      ? { minVersion: "TLSv1.2", rejectUnauthorized: true }
+      : undefined,
     fromUrl: false,
   };
 }
@@ -60,24 +78,17 @@ async function main() {
     port: dbConfig.port,
     user: dbConfig.user,
     password: dbConfig.password,
-    ...(dbConfig.fromUrl ? { database: DB_NAME } : {}),
+    ...(dbConfig.ssl ? { ssl: dbConfig.ssl } : {}),
     multipleStatements: true,
   });
 
   try {
     const schemaPath = path.resolve(process.cwd(), "database", "schema.sql");
-    let schemaSql = fs
+    const schemaSql = fs
       .readFileSync(schemaPath, "utf8")
       .replaceAll("hotel_uprak", DB_NAME);
-    if (dbConfig.fromUrl) {
-      schemaSql = schemaSql
-        .replace(/CREATE DATABASE IF NOT EXISTS[\s\S]*?;/i, "")
-        .replace(/USE\s+[^;]+;/i, "");
-    }
     await conn.query(schemaSql);
-    if (!dbConfig.fromUrl) {
-      await conn.query(`USE \`${DB_NAME}\``);
-    }
+    await conn.query(`USE \`${DB_NAME}\``);
     console.log(`Database '${DB_NAME}' dan tabel berhasil disiapkan.`);
 
     // Seed hanya 3 akun login awal (Admin, Manajer, Petugas) dengan bcrypt hash
