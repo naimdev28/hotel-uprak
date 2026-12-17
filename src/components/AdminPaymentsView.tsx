@@ -5,10 +5,8 @@ import {
   AlertCircle,
   Banknote,
   Building2,
-  Check,
   CheckCircle2,
   Clock,
-  Copy,
   CreditCard,
   Eye,
   Pencil,
@@ -79,10 +77,6 @@ export function AdminPaymentsView({ user }: { user: SessionUser }) {
   });
   const [qris, setQris] = useState<PaymentSettingsRecord | null>(null);
   const [bankAccounts, setBankAccounts] = useState<BankAccountRecord[]>([]);
-  const [gatewayInfo, setGatewayInfo] = useState<GatewayStatusInfo | null>(
-    null
-  );
-  const [copiedWebhook, setCopiedWebhook] = useState(false);
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -151,7 +145,6 @@ export function AdminPaymentsView({ user }: { user: SessionUser }) {
       setQrisPathname(loadedQris?.qris_pathname || null);
       setQrisActive(Boolean(loadedQris?.is_qris_active));
       setBankAccounts(setData.bankAccounts || []);
-      setGatewayInfo(setData.gateway || null);
     } catch (err: unknown) {
       setError(
         err instanceof Error ? err.message : "Gagal memuat manajemen pembayaran."
@@ -726,9 +719,7 @@ export function AdminPaymentsView({ user }: { user: SessionUser }) {
                                 `PAY-${p.id}`}
                             </div>
                             <div className="text-[11px] text-[var(--ink-secondary)]">
-                              {p.gateway_provider === "midtrans"
-                                ? "Midtrans"
-                                : "Manual"}
+                              {p.gateway_provider ? "Simulasi Online" : "Manual"}
                             </div>
                           </td>
                           <td className="py-3.5 px-4">
@@ -765,8 +756,8 @@ export function AdminPaymentsView({ user }: { user: SessionUser }) {
                                 className="w-3.5 h-3.5 text-[var(--teal)]"
                               />
                               <span>
-                                {p.gateway_provider === "midtrans"
-                                  ? "Detail & Sinkron"
+                                {p.gateway_provider
+                                  ? "Detail Transaksi"
                                   : "Periksa Bukti"}
                               </span>
                             </button>
@@ -791,8 +782,8 @@ export function AdminPaymentsView({ user }: { user: SessionUser }) {
           {/* TAB 2: PAYMENT GATEWAY + MANUAL QRIS & BANK ACCOUNT SETTINGS */}
           {activeTab === "settings" && (
             <div className="p-5 sm:p-6 space-y-8">
-              {/* Midtrans Gateway Status Card */}
-              <div className="rounded-[6px] border border-[var(--border-strong)] bg-[var(--surface-muted)] p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+              {/* Simulation Mode Status Card */}
+              <div className="rounded-[6px] border border-[var(--soft-teal)] bg-[var(--soft-teal-tint)]/50 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <div className="space-y-1.5">
                   <div className="flex flex-wrap items-center gap-2">
                     <ShieldCheck
@@ -800,72 +791,23 @@ export function AdminPaymentsView({ user }: { user: SessionUser }) {
                       className="w-4 h-4 text-[var(--teal)]"
                     />
                     <span className="text-sm font-bold text-[var(--slate)]">
-                      Payment Gateway Online — Midtrans Core API
+                      Pembayaran Online Simulasi — Aktif
                     </span>
-                    <span
-                      className={`inline-flex items-center rounded-[4px] border px-2 py-0.5 text-[11px] font-semibold ${
-                        gatewayInfo?.configured
-                          ? "bg-[#eaf5f4] text-[#175e5b] border-[#b9deda]"
-                          : "bg-[#fef6e7] text-[#8a580c] border-[#f0d8a8]"
-                      }`}
-                    >
-                      {gatewayInfo?.configured
-                        ? `Aktif (${gatewayInfo.mode === "production" ? "Production" : "Sandbox"})`
-                        : "Belum Dikonfigurasi"}
+                    <span className="inline-flex items-center rounded-[4px] border bg-[#eaf5f4] text-[#175e5b] border-[#b9deda] px-2 py-0.5 text-[11px] font-semibold">
+                      Mode Proyek Sekolah
                     </span>
                   </div>
                   <p className="text-xs text-[var(--ink-secondary)] max-w-2xl leading-relaxed">
-                    Mendukung <strong>QRIS otomatis</strong> dan{" "}
+                    Tamu dapat langsung melakukan simulasi pembayaran{" "}
+                    <strong>QRIS</strong> dan{" "}
                     <strong>
-                      Virtual Account BCA, BRI, BNI, Mandiri, Permata, &amp;
-                      CIMB Niaga
-                    </strong>
-                    . Kunci rahasia (<code>MIDTRANS_SERVER_KEY</code>) disimpan
-                    hanya di Environment Variables server Vercel (tidak pernah
-                    dikirim ke browser).
+                      Virtual Account Bank (BCA, BRI, BNI, Mandiri, Permata,
+                      CIMB Niaga)
+                    </strong>{" "}
+                    tanpa akun payment gateway eksternal. Di bawah ini juga
+                    tersedia pengaturan opsional bila Anda ingin mengunggah QRIS
+                    atau rekening manual tambahan.
                   </p>
-                </div>
-
-                <div className="space-y-1.5 shrink-0">
-                  <div className="text-[11px] font-semibold text-[var(--slate)]">
-                    URL Webhook Midtrans (Payment Notification URL)
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <code className="rounded-[4px] border border-[var(--border)] bg-white px-2.5 py-1.5 text-[11px] font-mono-code text-[var(--slate)]">
-                      {typeof window !== "undefined"
-                        ? `${window.location.origin}/api/payments/midtrans/webhook`
-                        : "https://hotel-uprak.vercel.app/api/payments/midtrans/webhook"}
-                    </code>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        const url = `${window.location.origin}/api/payments/midtrans/webhook`;
-                        try {
-                          await navigator.clipboard.writeText(url);
-                          setCopiedWebhook(true);
-                          setTimeout(() => setCopiedWebhook(false), 2000);
-                        } catch {
-                          // ignore
-                        }
-                      }}
-                      className="btn-secondary text-xs py-1.5 px-2.5"
-                    >
-                      {copiedWebhook ? (
-                        <>
-                          <Check
-                            aria-hidden="true"
-                            className="w-3.5 h-3.5 text-[var(--teal)]"
-                          />
-                          <span>Tersalin</span>
-                        </>
-                      ) : (
-                        <>
-                          <Copy aria-hidden="true" className="w-3.5 h-3.5" />
-                          <span>Salin</span>
-                        </>
-                      )}
-                    </button>
-                  </div>
                 </div>
               </div>
 

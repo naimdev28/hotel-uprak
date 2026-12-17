@@ -6,7 +6,6 @@ import {
   CheckCircle2,
   ExternalLink,
   FileText,
-  RefreshCw,
   ShieldCheck,
   X,
   XCircle,
@@ -55,14 +54,14 @@ export function PaymentProofDrawer({
 
   if (!payment) return null;
 
-  const isGateway = payment.gateway_provider === "midtrans";
+  const isGateway = Boolean(payment.gateway_provider);
   const isPdf = Boolean(
     payment.proof_url &&
       (payment.proof_content_type === "application/pdf" ||
         payment.proof_url.toLowerCase().includes(".pdf"))
   );
 
-  async function handleSyncGateway() {
+  async function handleGatewayAction(action: "pay" | "expire" | "fail") {
     if (!payment) return;
     setSyncing(true);
     setError(null);
@@ -70,21 +69,27 @@ export function PaymentProofDrawer({
       const res = await fetch("/api/payments/gateway/status", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ payment_id: payment.id }),
+        body: JSON.stringify({ payment_id: payment.id, action }),
       });
       const data = await res.json();
       if (!res.ok) {
-        throw new Error(data.error || "Gagal menyinkronkan status Midtrans.");
+        throw new Error(data.error || "Gagal memperbarui status transaksi.");
       }
+      const label =
+        action === "pay"
+          ? "Berhasil / Lunas"
+          : action === "expire"
+          ? "Kedaluwarsa"
+          : "Gagal";
       await onVerified(
-        `Status transaksi ${payment.gateway_order_id || payment.booking_code} disinkronkan dari Midtrans (${data.gateway_status}).`
+        `Status transaksi ${payment.gateway_transaction_id || payment.booking_code} diperbarui menjadi ${label}.`
       );
       onClose();
     } catch (err: unknown) {
       setError(
         err instanceof Error
           ? err.message
-          : "Gagal menyinkronkan status Midtrans."
+          : "Gagal memperbarui status transaksi."
       );
     } finally {
       setSyncing(false);
@@ -197,7 +202,7 @@ export function PaymentProofDrawer({
               <div className="flex items-center justify-between gap-2">
                 <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#175e5b]">
                   <ShieldCheck aria-hidden="true" className="w-4 h-4" />
-                  <span>Transaksi Payment Gateway (Midtrans)</span>
+                  <span>Transaksi Pembayaran Online (Simulasi)</span>
                 </div>
                 {payment.gateway_raw_status && (
                   <span className="font-mono-code text-[11px] uppercase text-[#175e5b]">
@@ -269,8 +274,9 @@ export function PaymentProofDrawer({
               )}
 
               <p className="text-[11px] text-[#264c4a]">
-                Status transaksi online divalidasi otomatis melalui webhook
-                Midtrans dan Status API backend (tidak diubah secara manual).
+                Transaksi dibuat dalam Mode Simulasi Pembayaran (proyek
+                sekolah). Anda dapat menguji perubahan status Lunas, Kedaluwarsa,
+                atau Gagal dari tombol di bawah.
               </p>
             </div>
           ) : payment.proof_url ? (
@@ -421,29 +427,46 @@ export function PaymentProofDrawer({
         {/* Footer Actions */}
         {isGateway ? (
           <div className="pt-5 mt-6 border-t border-[var(--border)] flex flex-wrap items-center justify-end gap-2">
-            <button
-              type="button"
-              onClick={onClose}
-              className="btn-secondary text-xs py-2"
-            >
-              Tutup
-            </button>
-            <button
-              type="button"
-              disabled={syncing}
-              onClick={handleSyncGateway}
-              className="btn-primary text-xs py-2"
-            >
-              <RefreshCw
-                aria-hidden="true"
-                className={`w-3.5 h-3.5 ${syncing ? "animate-spin" : ""}`}
-              />
-              <span>
-                {syncing
-                  ? "Menyinkronkan..."
-                  : "Sinkronisasi Status dari Midtrans"}
-              </span>
-            </button>
+            {payment.status === "pending_payment" ? (
+              <>
+                <button
+                  type="button"
+                  disabled={syncing}
+                  onClick={() => handleGatewayAction("expire")}
+                  className="btn-secondary text-xs py-2"
+                >
+                  Kedaluwarsa
+                </button>
+                <button
+                  type="button"
+                  disabled={syncing}
+                  onClick={() => handleGatewayAction("fail")}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-[6px] border border-[#f5c2c7] bg-[#fdf0f1] px-3 py-2 text-xs font-semibold text-[#9b2c2c] hover:bg-[#fae2e4] disabled:opacity-50 cursor-pointer"
+                >
+                  <XCircle aria-hidden="true" className="w-3.5 h-3.5" />
+                  <span>Gagal</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={syncing}
+                  onClick={() => handleGatewayAction("pay")}
+                  className="btn-primary text-xs py-2"
+                >
+                  <CheckCircle2 aria-hidden="true" className="w-3.5 h-3.5" />
+                  <span>
+                    {syncing ? "Memproses..." : "Simulasikan Berhasil (Lunas)"}
+                  </span>
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                onClick={onClose}
+                className="btn-secondary text-xs py-2"
+              >
+                Tutup
+              </button>
+            )}
           </div>
         ) : (
           canVerify && (

@@ -1,66 +1,59 @@
 import { NextResponse } from "next/server";
 import { getPool, query } from "@/lib/db";
-import {
-  getMidtransConfig,
-  getMidtransTransactionStatus,
-} from "@/lib/midtrans";
 import type { PaymentRecord } from "@/lib/types";
 
 export async function POST(request: Request) {
   try {
-    const cfg = getMidtransConfig();
-    if (!cfg.configured) {
-      return NextResponse.json(
-        {
-          error: "Payment gateway Midtrans belum dikonfigurasi di server.",
-          gatewayConfigured: false,
-        },
-        { status: 503 }
-      );
-    }
-
     const body = await request.json();
     const paymentId = Number(body?.payment_id || 0);
     const bookingCode = String(body?.booking_code || "")
       .trim()
       .toUpperCase();
+    const action = String(body?.action || "check")
+      .trim()
+      .toLowerCase();
+
+    if (!["check", "pay", "expire", "fail"].includes(action)) {
+      return NextResponse.json(
+        { error: "Aksi simulasi tidak valid." },
+        { status: 400 }
+      );
+    }
 
     let paymentRow:
       | {
           id: number;
+          reservation_id: number;
           amount: number;
           status: string;
-          gateway_provider: string | null;
-          gateway_order_id: string | null;
+          expires_at: string | null;
         }
       | undefined;
 
     if (Number.isInteger(paymentId) && paymentId > 0) {
       const rows = await query<{
         id: number;
+        reservation_id: number;
         amount: number;
         status: string;
-        gateway_provider: string | null;
-        gateway_order_id: string | null;
+        expires_at: string | null;
       }>(
-        "SELECT id, amount, status, gateway_provider, gateway_order_id FROM payments WHERE id = ? LIMIT 1",
+        "SELECT id, reservation_id, amount, status, expires_at FROM payments WHERE id = ? LIMIT 1",
         [paymentId]
       );
       paymentRow = rows[0];
     } else if (bookingCode) {
       const rows = await query<{
         id: number;
+        reservation_id: number;
         amount: number;
         status: string;
-        gateway_provider: string | null;
-        gateway_order_id: string | null;
+        expires_at: string | null;
       }>(
-        `SELECT p.id, p.amount, p.status, p.gateway_provider, p.gateway_order_id
+        `SELECT p.id, p.reservation_id, p.amount, p.status, p.expires_at
          FROM payments p
          JOIN reservations r ON r.id = p.reservation_id
          WHERE UPPER(r.booking_code) = ?
-           AND p.gateway_provider = 'midtrans'
-           AND p.gateway_order_id IS NOT NULL
          ORDER BY p.id DESC
          LIMIT 1`,
         [bookingCode]
@@ -73,55 +66,76 @@ export async function POST(request: Request) {
       );
     }
 
-    if (!paymentRow || !paymentRow.gateway_order_id) {
+    if (!paymentRow) {
       return NextResponse.json(
-        { error: "Belum ada transaksi payment gateway untuk booking ini." },
+        { error: "Transaksi pembayaran tidak ditemukan." },
         { status: 404 }
       );
     }
 
-    const remote = await getMidtransTransactionStatus(
-      paymentRow.gateway_order_id
-    );
-
-    // Backend validation: verify amount matches reservation total stored in DB
-    if (
-      remote.grossAmount > 0 &&
-      remote.grossAmount !== Number(paymentRow.amount)
-    ) {
-      return NextResponse.json(
-        {
-          error:
-            "Nominal transaksi dari gateway tidak sesuai dengan tagihan sistem.",
-        },
-        { status: 400 }
-      );
-    }
-
-    // Never downgrade an already-paid transaction
-    const finalStatus =
-      paymentRow.status === "paid" ? "paid" : remote.mappedStatus;
-
     const pool = getPool();
-    await pool.execute(
-      `UPDATE payments
-       SET status = ?,
-           gateway_transaction_id = COALESCE(?, gateway_transaction_id),
-           gateway_raw_status = ?,
-           paid_at = COALESCE(?, paid_at),
-           expires_at = COALESCE(?, expires_at)
-       WHERE id = ?`,
-      [
-        finalStatus,
-        remote.transactionId,
-        remote.transactionStatus,
-        finalStatus === "paid"
-          ? remote.settlementTime || new Date().toISOString().slice(0, 19).replace("T", " ")
-          : null,
-        remote.expiryTime,
-        paymentRow.id,
-      ]
-    );
+
+    if (action === "pay") {
+      if (paymentRow.status === "paid") {
+        // Already paid — idempotent
+      } else if (paymentRow.status !== "pending_payment") {
+        return NextResponse.json(
+          {
+            error:
+              "Transaksi ini sudah tidak aktif. Silakan buat transaksi pembayaran baru.",
+          },
+          { status: 409 }
+        );
+      } else {
+        await pool.execute(
+          `UPDATE payments
+           SET status = 'paid',
+               gateway_raw_status = 'simulated_paid',
+               paid_at = CURRENT_TIMESTAMP
+           WHERE id = ?`,
+          [paymentRow.id]
+        );
+      }
+    } else if (action === "expire") {
+      if (paymentRow.status === "pending_payment") {
+        await pool.execute(
+          `UPDATE payments
+           SET status = 'expired',
+               gateway_raw_status = 'simulated_expired'
+           WHERE id = ?`,
+          [paymentRow.id]
+        );
+      }
+    } else if (action === "fail") {
+      if (paymentRow.status === "pending_payment") {
+        await pool.execute(
+          `UPDATE payments
+           SET status = 'failed',
+               gateway_raw_status = 'simulated_failed'
+           WHERE id = ?`,
+          [paymentRow.id]
+        );
+      }
+    } else if (
+      action === "check" &&
+      paymentRow.status === "pending_payment" &&
+      paymentRow.expires_at
+    ) {
+      const exp = new Date(
+        paymentRow.expires_at.includes("T")
+          ? paymentRow.expires_at
+          : `${paymentRow.expires_at.replace(" ", "T")}Z`
+      );
+      if (!Number.isNaN(exp.getTime()) && exp.getTime() < Date.now()) {
+        await pool.execute(
+          `UPDATE payments
+           SET status = 'expired',
+               gateway_raw_status = 'expired'
+           WHERE id = ?`,
+          [paymentRow.id]
+        );
+      }
+    }
 
     const updatedRows = await query<PaymentRecord>(
       `SELECT
@@ -147,17 +161,12 @@ export async function POST(request: Request) {
 
     return NextResponse.json({
       payment: updatedRows[0],
-      gateway_status: remote.transactionStatus,
+      gateway_status: updatedRows[0]?.status || paymentRow.status,
     });
   } catch (err: unknown) {
     console.error("POST /api/payments/gateway/status error:", err);
     return NextResponse.json(
-      {
-        error:
-          err instanceof Error
-            ? err.message
-            : "Gagal memeriksa status transaksi di Midtrans.",
-      },
+      { error: "Gagal memperbarui status pembayaran." },
       { status: 500 }
     );
   }

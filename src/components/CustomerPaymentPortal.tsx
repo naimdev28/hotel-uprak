@@ -70,7 +70,7 @@ interface LookupPayload {
   gateway: {
     provider: string;
     configured: boolean;
-    mode: "production" | "sandbox";
+    mode: string;
     merchantName: string;
     channels: GatewayChannelOption[];
   };
@@ -163,88 +163,59 @@ export function CustomerPaymentPortal({
     };
   }, [proofPreview]);
 
-  const checkGatewayStatus = useCallback(
-    async (bookingCode: string, silent = false) => {
-      if (!silent) {
-        setCheckingStatus(true);
-        setError(null);
-      }
+  const runGatewayAction = useCallback(
+    async (
+      bookingCode: string,
+      action: "check" | "pay" | "expire" | "fail" = "check"
+    ) => {
+      setCheckingStatus(true);
+      setError(null);
+      setNotice(null);
       try {
         const res = await fetch("/api/payments/gateway/status", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ booking_code: bookingCode }),
+          body: JSON.stringify({ booking_code: bookingCode, action }),
         });
         const payload = await res.json();
         if (!res.ok) {
-          if (!silent) {
-            throw new Error(
-              payload.error || "Gagal memeriksa status pembayaran."
-            );
-          }
-          return;
-        }
-        await lookupBooking(bookingCode, true);
-        if (!silent) {
-          const st = payload.payment?.status;
-          if (st === "paid") {
-            setNotice(
-              "Pembayaran berhasil dikonfirmasi oleh payment gateway. Booking Anda kini Lunas / Terkonfirmasi."
-            );
-          } else if (st === "expired") {
-            setNotice(
-              "Transaksi sebelumnya telah kedaluwarsa. Anda dapat memilih metode pembayaran untuk membuat tagihan baru."
-            );
-          } else if (st === "failed") {
-            setNotice(
-              "Transaksi sebelumnya gagal. Silakan pilih metode pembayaran kembali."
-            );
-          } else {
-            setNotice(
-              "Status masih Menunggu Pembayaran. Selesaikan transfer/QRIS lalu klik Cek Status kembali."
-            );
-          }
-        }
-      } catch (err: unknown) {
-        if (!silent) {
-          setError(
-            err instanceof Error
-              ? err.message
-              : "Gagal memeriksa status pembayaran."
+          throw new Error(
+            payload.error || "Gagal memproses status pembayaran."
           );
         }
+        await lookupBooking(bookingCode, true);
+        const st = payload.payment?.status;
+        if (st === "paid") {
+          setNotice(
+            "Pembayaran berhasil! Status booking Anda kini otomatis menjadi Berhasil / Lunas."
+          );
+        } else if (st === "expired") {
+          setNotice(
+            "Transaksi disimulasikan Kedaluwarsa. Anda dapat memilih metode pembayaran kembali untuk membuat tagihan baru."
+          );
+        } else if (st === "failed") {
+          setNotice(
+            "Transaksi disimulasikan Gagal. Silakan pilih metode pembayaran kembali."
+          );
+        } else {
+          setNotice(
+            "Status saat ini masih Menunggu Pembayaran. Klik Bayar Sekarang (Simulasi) untuk menyelesaikan pembayaran."
+          );
+        }
+      } catch (err: unknown) {
+        setError(
+          err instanceof Error
+            ? err.message
+            : "Gagal memperbarui status pembayaran."
+        );
       } finally {
-        if (!silent) setCheckingStatus(false);
+        setCheckingStatus(false);
       }
     },
     [lookupBooking]
   );
 
-  // Automatic background status verification every 6 seconds while payment is pending
   const latestPayment = data?.latestPayment || null;
-  const activeBookingCode = data?.reservation.booking_code || "";
-
-  useEffect(() => {
-    if (
-      !activeBookingCode ||
-      !data?.gateway.configured ||
-      latestPayment?.status !== "pending_payment" ||
-      latestPayment?.gateway_provider !== "midtrans"
-    ) {
-      return;
-    }
-
-    const timer = setInterval(() => {
-      checkGatewayStatus(activeBookingCode, true);
-    }, 6000);
-    return () => clearInterval(timer);
-  }, [
-    activeBookingCode,
-    data?.gateway.configured,
-    latestPayment?.status,
-    latestPayment?.gateway_provider,
-    checkGatewayStatus,
-  ]);
 
   async function handleCopyText(key: string, text: string) {
     try {
@@ -381,7 +352,7 @@ export function CustomerPaymentPortal({
   const currentPaymentStatus = latestPayment?.status || "unpaid";
   const hasActiveGatewayInstruction =
     latestPayment?.status === "pending_payment" &&
-    latestPayment?.gateway_provider === "midtrans" &&
+    Boolean(latestPayment?.gateway_provider) &&
     !switchingMethod;
 
   const canChoosePaymentMethod =
@@ -685,25 +656,20 @@ export function CustomerPaymentPortal({
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
                       disabled={checkingStatus}
                       onClick={() =>
-                        checkGatewayStatus(data.reservation.booking_code)
+                        runGatewayAction(data.reservation.booking_code, "pay")
                       }
                       className="btn-primary text-xs py-1.5"
                     >
-                      <RefreshCw
-                        aria-hidden="true"
-                        className={`w-3.5 h-3.5 ${
-                          checkingStatus ? "animate-spin" : ""
-                        }`}
-                      />
+                      <CheckCircle2 aria-hidden="true" className="w-3.5 h-3.5" />
                       <span>
                         {checkingStatus
-                          ? "Memeriksa..."
-                          : "Cek Status Pembayaran"}
+                          ? "Memproses..."
+                          : "Bayar Sekarang (Simulasi Lunas)"}
                       </span>
                     </button>
                     <button
@@ -915,15 +881,61 @@ export function CustomerPaymentPortal({
                     </div>
                   )}
 
-                  <div className="flex items-center gap-2 text-[11px] text-[var(--ink-secondary)] pt-2 border-t border-[var(--border)]">
-                    <ShieldCheck
-                      aria-hidden="true"
-                      className="w-3.5 h-3.5 text-[var(--teal)] shrink-0"
-                    />
-                    <span>
-                      Transaksi diverifikasi langsung oleh backend melalui
-                      Midtrans ({data.gateway.mode === "production" ? "Live" : "Sandbox"}). Status diperbarui otomatis.
-                    </span>
+                  {/* Simulation Controls Strip */}
+                  <div className="pt-4 border-t border-[var(--border)] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="flex items-center gap-2 text-[11px] text-[var(--ink-secondary)]">
+                      <ShieldCheck
+                        aria-hidden="true"
+                        className="w-3.5 h-3.5 text-[var(--teal)] shrink-0"
+                      />
+                      <span>
+                        Mode Simulasi Pembayaran (Proyek Sekolah) — tidak
+                        memotong saldo asli.
+                      </span>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={checkingStatus}
+                        onClick={() =>
+                          runGatewayAction(
+                            data.reservation.booking_code,
+                            "check"
+                          )
+                        }
+                        className="inline-flex items-center gap-1 rounded-[4px] border border-[var(--border-strong)] bg-white px-2.5 py-1 text-[11px] font-medium text-[var(--slate)] hover:bg-[var(--bg-canvas)] disabled:opacity-50 cursor-pointer"
+                      >
+                        <RefreshCw aria-hidden="true" className="w-3 h-3" />
+                        <span>Cek Status</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={checkingStatus}
+                        onClick={() =>
+                          runGatewayAction(
+                            data.reservation.booking_code,
+                            "expire"
+                          )
+                        }
+                        className="rounded-[4px] border border-[var(--border-strong)] bg-white px-2.5 py-1 text-[11px] font-medium text-[var(--ink-secondary)] hover:bg-[var(--bg-canvas)] disabled:opacity-50 cursor-pointer"
+                      >
+                        Simulasi Kedaluwarsa
+                      </button>
+                      <button
+                        type="button"
+                        disabled={checkingStatus}
+                        onClick={() =>
+                          runGatewayAction(
+                            data.reservation.booking_code,
+                            "fail"
+                          )
+                        }
+                        className="rounded-[4px] border border-[#f5c2c7] bg-white px-2.5 py-1 text-[11px] font-medium text-[#9b2c2c] hover:bg-[#fdf0f1] disabled:opacity-50 cursor-pointer"
+                      >
+                        Simulasi Gagal
+                      </button>
+                    </div>
                   </div>
                 </div>
               </section>
@@ -1012,11 +1024,12 @@ export function CustomerPaymentPortal({
                 <div className="px-5 py-4 border-b border-[var(--border)] bg-[var(--surface-muted)] flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <h3 className="text-sm font-bold text-[var(--slate)]">
-                      Pilih Metode Pembayaran Online
+                      Pilih Metode Pembayaran
                     </h3>
                     <p className="text-xs text-[var(--ink-secondary)] mt-0.5">
-                      QRIS dan Virtual Account diterbitkan langsung oleh payment
-                      gateway resmi Midtrans dengan verifikasi otomatis.
+                      Pilih QRIS atau Virtual Account Bank (BCA, BRI, BNI,
+                      Mandiri, Permata, CIMB Niaga) untuk melanjutkan pembayaran
+                      simulasi.
                     </p>
                   </div>
                   {switchingMethod && (
@@ -1167,8 +1180,8 @@ export function CustomerPaymentPortal({
                                 </span>
                               </div>
                               <div>
-                                Nomor VA resmi akan dibuat oleh Midtrans dan
-                                berlaku 24 jam.
+                                Nomor Virtual Account simulasi akan dibuat
+                                otomatis sesuai bank pilihan Anda.
                               </div>
                             </div>
                             <button

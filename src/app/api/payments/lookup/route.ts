@@ -1,9 +1,6 @@
 import { NextResponse } from "next/server";
 import { query } from "@/lib/db";
-import {
-  getMidtransConfig,
-  SUPPORTED_GATEWAY_CHANNELS,
-} from "@/lib/midtrans";
+import { SUPPORTED_GATEWAY_CHANNELS } from "@/lib/payment-simulator";
 import type {
   BankAccountRecord,
   PaymentRecord,
@@ -132,8 +129,6 @@ export async function GET(request: Request) {
       ),
     ]);
 
-    const midtrans = getMidtransConfig();
-
     return NextResponse.json({
       reservation,
       latestPayment: paymentRows[0] || null,
@@ -141,10 +136,10 @@ export async function GET(request: Request) {
       qris: qrisRows[0] || null,
       bankAccounts,
       gateway: {
-        provider: "midtrans",
-        configured: midtrans.configured,
-        mode: midtrans.mode,
-        merchantName: midtrans.merchantName,
+        provider: "yeoyu_sim",
+        configured: true,
+        mode: "simulation",
+        merchantName: "Hotel Yeoyu",
         channels: SUPPORTED_GATEWAY_CHANNELS,
       },
     });

@@ -755,9 +755,7 @@ export function PetugasPaymentsView({ user }: { user: SessionUser }) {
                             `PAY-${p.id}`}
                         </div>
                         <div className="text-[11px] text-[var(--ink-secondary)]">
-                          {p.gateway_provider === "midtrans"
-                            ? "Midtrans"
-                            : "Manual"}
+                          {p.gateway_provider ? "Simulasi Online" : "Manual"}
                         </div>
                       </td>
                       <td className="py-3.5 px-4">
@@ -796,8 +794,8 @@ export function PetugasPaymentsView({ user }: { user: SessionUser }) {
                         >
                           <Eye aria-hidden="true" className="w-3.5 h-3.5" />
                           <span>
-                            {p.gateway_provider === "midtrans"
-                              ? "Detail & Sinkron"
+                            {p.gateway_provider
+                              ? "Detail Transaksi"
                               : p.status === "pending_verification"
                               ? "Periksa & Verifikasi"
                               : "Lihat Bukti"}

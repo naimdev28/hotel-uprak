@@ -1,11 +1,9 @@
 import { NextResponse } from "next/server";
 import { getPool, query } from "@/lib/db";
 import {
-  cancelMidtransTransaction,
-  chargeMidtrans,
-  getMidtransConfig,
+  createSimulatedCharge,
   isValidGatewayChannel,
-} from "@/lib/midtrans";
+} from "@/lib/payment-simulator";
 import type { PaymentRecord } from "@/lib/types";
 
 interface ReservationForCharge {
@@ -22,18 +20,6 @@ interface ReservationForCharge {
 
 export async function POST(request: Request) {
   try {
-    const cfg = getMidtransConfig();
-    if (!cfg.configured) {
-      return NextResponse.json(
-        {
-          error:
-            "Payment gateway Midtrans belum dikonfigurasi di server. Admin perlu mengisi environment variable MIDTRANS_SERVER_KEY.",
-          gatewayConfigured: false,
-        },
-        { status: 503 }
-      );
-    }
-
     const body = await request.json();
     const bookingCode = String(body?.booking_code || "")
       .trim()
@@ -92,7 +78,7 @@ export async function POST(request: Request) {
       );
     }
 
-    // Prevent double payment: check existing paid or active pending payments
+    // Prevent double payment
     const existingRows = await query<PaymentRecord>(
       `SELECT *
        FROM payments
@@ -113,65 +99,44 @@ export async function POST(request: Request) {
       );
     }
 
-    const pendingManual = existingRows.find(
-      (p) => p.status === "pending_verification"
-    );
-    if (pendingManual) {
-      return NextResponse.json(
-        {
-          error:
-            "Bukti pembayaran manual Anda masih menunggu verifikasi petugas.",
-        },
-        { status: 409 }
-      );
-    }
-
     const nowMs = Date.now();
-    const activePendingGateway = existingRows.find((p) => {
-      if (p.status !== "pending_payment" || p.gateway_provider !== "midtrans") {
-        return false;
-      }
+    const activePending = existingRows.find((p) => {
+      if (p.status !== "pending_payment") return false;
       if (!p.expires_at) return true;
       const exp = new Date(
-        p.expires_at.includes("T") ? p.expires_at : `${p.expires_at.replace(" ", "T")}+07:00`
+        p.expires_at.includes("T")
+          ? p.expires_at
+          : `${p.expires_at.replace(" ", "T")}Z`
       );
-      return Number.isNaN(exp.getTime()) || exp.getTime() > nowMs + 60_000;
+      return Number.isNaN(exp.getTime()) || exp.getTime() > nowMs + 30_000;
     });
 
-    // Idempotent reuse when customer requests the same active payment channel
-    if (
-      activePendingGateway &&
-      activePendingGateway.gateway_bank === channelRaw
-    ) {
+    // Idempotent reuse if requesting the same active channel
+    if (activePending && activePending.gateway_bank === channelRaw) {
       return NextResponse.json({
         reused: true,
-        payment: activePendingGateway,
+        payment: activePending,
       });
     }
 
     const pool = getPool();
 
-    // If customer switches payment channel while another order is pending, cancel the old one cleanly
-    if (activePendingGateway?.gateway_order_id) {
-      await cancelMidtransTransaction(activePendingGateway.gateway_order_id);
+    // Expire previous pending order when guest switches method/bank
+    if (activePending) {
       await pool.execute(
-        "UPDATE payments SET status = 'expired', gateway_raw_status = 'cancel' WHERE id = ? AND status = 'pending_payment'",
-        [activePendingGateway.id]
+        "UPDATE payments SET status = 'expired', gateway_raw_status = 'switched' WHERE id = ? AND status = 'pending_payment'",
+        [activePending.id]
       );
     }
 
-    // Create a unique order_id for Midtrans Core API
     const uniqueSuffix = Date.now().toString().slice(-6);
     const orderId = `YEOYU-${reservation.booking_code}-${uniqueSuffix}`;
 
-    const charge = await chargeMidtrans({
+    const charge = await createSimulatedCharge({
       orderId,
       amount: Number(reservation.total_price),
       channel: channelRaw,
       bookingCode: reservation.booking_code,
-      roomLabel: `Kamar ${reservation.room_number} (${reservation.room_type})`,
-      guestName: reservation.guest_name,
-      guestEmail: reservation.guest_email || "tamu@hotelyeoyu.id",
       guestPhone: reservation.guest_phone,
     });
 
@@ -196,7 +161,7 @@ export async function POST(request: Request) {
          qr_string,
          expires_at,
          gateway_raw_status
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, 'midtrans', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, 'pending_payment', 'yeoyu_sim', ?, ?, ?, ?, ?, ?, ?, ?, 'pending')`,
       [
         reservation.id,
         charge.paymentMethod,
@@ -205,16 +170,14 @@ export async function POST(request: Request) {
         charge.recipientName,
         Number(reservation.total_price),
         reservation.guest_name,
-        charge.mappedStatus,
         charge.orderId,
-        charge.transactionId || null,
+        charge.transactionId,
         charge.gatewayBank,
         charge.vaNumber,
         charge.billerCode,
         charge.qrCodeUrl,
         charge.qrString,
         charge.expiryTime,
-        charge.transactionStatus,
       ]
     );
 
@@ -250,10 +213,9 @@ export async function POST(request: Request) {
     );
   } catch (err: unknown) {
     console.error("POST /api/payments/gateway/charge error:", err);
-    const message =
-      err instanceof Error
-        ? err.message
-        : "Gagal membuat transaksi pembayaran ke payment gateway.";
-    return NextResponse.json({ error: message }, { status: 500 });
+    return NextResponse.json(
+      { error: "Gagal membuat instruksi pembayaran simulasi." },
+      { status: 500 }
+    );
   }
 }
