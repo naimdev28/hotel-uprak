@@ -15,7 +15,27 @@ import {
   Users,
 } from "lucide-react";
 import { formatDateId, formatRupiah } from "@/lib/format";
+import type { RoomType } from "@/lib/types";
 import type { PublicRoomItem } from "./YeoyuLandingClient";
+
+const ROOM_TYPE_ORDER: RoomType[] = ["Standard", "Superior", "Deluxe", "Suite"];
+
+const ROOM_CLASS_LABELS: Record<RoomType, string> = {
+  Standard: "Kamar Standard",
+  Superior: "Kamar Superior",
+  Deluxe: "Kamar Deluxe",
+  Suite: "Yeoyu Suite",
+};
+
+interface RoomClassSummary {
+  room_type: RoomType;
+  label: string;
+  sample: PublicRoomItem;
+  allRooms: PublicRoomItem[];
+  availableRooms: PublicRoomItem[];
+  minPrice: number;
+  maxCapacity: number;
+}
 
 function todayIso(offsetDays = 0): string {
   const d = new Date();
@@ -136,33 +156,41 @@ export function YeoyuBookingClient({
     initialGuests && initialGuests >= 1 ? initialGuests : 1
   );
 
-  const pickInitialRoomId = useCallback(
-    (list: PublicRoomItem[]): number | null => {
+  const resolveInitialClass = useCallback(
+    (list: PublicRoomItem[]): RoomType | null => {
       if (initialRoomId) {
         const exact = list.find((r) => r.id === initialRoomId);
-        if (exact) return exact.id;
+        if (exact) return exact.room_type;
       }
       if (initialType && initialType !== "all") {
-        const byType =
-          list.find(
-            (r) =>
-              r.room_type.toLowerCase() === initialType.toLowerCase() &&
-              r.is_bookable
-          ) ||
-          list.find(
-            (r) => r.room_type.toLowerCase() === initialType.toLowerCase()
-          );
-        if (byType) return byType.id;
+        const match = list.find(
+          (r) => r.room_type.toLowerCase() === initialType.toLowerCase()
+        );
+        if (match) return match.room_type;
       }
-      const firstAvail = list.find((r) => r.is_bookable) || list[0];
-      return firstAvail ? firstAvail.id : null;
+      return null;
     },
     [initialRoomId, initialType]
   );
 
-  const [selectedRoomId, setSelectedRoomId] = useState<number | null>(() =>
-    pickInitialRoomId(initialRooms)
+  const [selectedClass, setSelectedClass] = useState<RoomType | null>(() =>
+    resolveInitialClass(initialRooms)
   );
+
+  const [selectedRoomId, setSelectedRoomId] = useState<number | null>(() => {
+    const cls = resolveInitialClass(initialRooms);
+    if (!cls) return null;
+    if (initialRoomId) {
+      const exact = initialRooms.find(
+        (r) => r.id === initialRoomId && r.room_type === cls && r.is_bookable
+      );
+      if (exact) return exact.id;
+    }
+    const firstInClass = initialRooms.find(
+      (r) => r.room_type === cls && r.is_bookable
+    );
+    return firstInClass ? firstInClass.id : null;
+  });
 
   // Guest info
   const [guestName, setGuestName] = useState("");
@@ -195,35 +223,92 @@ export function YeoyuBookingClient({
     fetchLiveRooms(checkIn, checkOut);
   }, [checkIn, checkOut, fetchLiveRooms]);
 
-  const selectedRoom = useMemo(
-    () => rooms.find((r) => r.id === selectedRoomId) || null,
-    [rooms, selectedRoomId]
-  );
-
-  // Count how many rooms of each room_type are available on the chosen dates
-  const availableCountByType = useMemo(() => {
-    const map = new Map<string, number>();
+  // Group real DB rooms into at most 4 classes (Standard, Superior, Deluxe, Suite)
+  const roomClasses = useMemo<RoomClassSummary[]>(() => {
+    const map = new Map<RoomType, RoomClassSummary>();
     for (const r of rooms) {
-      if (r.is_bookable) {
-        map.set(r.room_type, (map.get(r.room_type) || 0) + 1);
+      const existing = map.get(r.room_type);
+      if (!existing) {
+        map.set(r.room_type, {
+          room_type: r.room_type,
+          label: ROOM_CLASS_LABELS[r.room_type] || `Kamar ${r.room_type}`,
+          sample: r,
+          allRooms: [r],
+          availableRooms: r.is_bookable ? [r] : [],
+          minPrice: r.price_per_night,
+          maxCapacity: r.capacity,
+        });
+      } else {
+        existing.allRooms.push(r);
+        if (r.is_bookable) existing.availableRooms.push(r);
+        if (r.price_per_night < existing.minPrice) {
+          existing.minPrice = r.price_per_night;
+        }
+        if (r.capacity > existing.maxCapacity) {
+          existing.maxCapacity = r.capacity;
+        }
       }
     }
-    return map;
+
+    return ROOM_TYPE_ORDER.map((t) => map.get(t)).filter(
+      (c): c is RoomClassSummary => Boolean(c)
+    );
   }, [rooms]);
 
-  // Clamp guest count when switching to a smaller-capacity room
+  const activeClassGroup = useMemo(
+    () =>
+      selectedClass
+        ? roomClasses.find((c) => c.room_type === selectedClass) || null
+        : null,
+    [roomClasses, selectedClass]
+  );
+
+  const availableRoomsInClass = useMemo(
+    () => activeClassGroup?.availableRooms || [],
+    [activeClassGroup]
+  );
+
+  // Keep selectedRoomId valid when dates refresh or class changes
   useEffect(() => {
-    if (selectedRoom && guests > selectedRoom.capacity) {
-      setGuests(selectedRoom.capacity);
+    if (!selectedClass) {
+      if (selectedRoomId !== null) setSelectedRoomId(null);
+      return;
     }
-  }, [selectedRoom, guests]);
+    const stillValid = availableRoomsInClass.some(
+      (r) => r.id === selectedRoomId
+    );
+    if (!stillValid) {
+      const next = availableRoomsInClass[0] || null;
+      setSelectedRoomId(next ? next.id : null);
+    }
+  }, [selectedClass, availableRoomsInClass, selectedRoomId]);
+
+  const selectedRoom = useMemo(
+    () => availableRoomsInClass.find((r) => r.id === selectedRoomId) || null,
+    [availableRoomsInClass, selectedRoomId]
+  );
+
+  // Clamp guest count when switching to a smaller-capacity class/room
+  const maxGuestsForSelected =
+    selectedRoom?.capacity || activeClassGroup?.maxCapacity || 4;
+
+  useEffect(() => {
+    if (guests > maxGuestsForSelected) {
+      setGuests(maxGuestsForSelected);
+    }
+  }, [guests, maxGuestsForSelected]);
 
   const nights = computeNights(checkIn, checkOut);
   const totalPrice = selectedRoom ? selectedRoom.price_per_night * nights : 0;
-  const maxGuestsForSelected = selectedRoom?.capacity || 4;
-  const selectedTypeRemaining = selectedRoom
-    ? availableCountByType.get(selectedRoom.room_type) || 0
-    : 0;
+  const selectedTypeRemaining = availableRoomsInClass.length;
+
+  function handleSelectClass(cls: RoomType) {
+    setSelectedClass(cls);
+    setError(null);
+    const group = roomClasses.find((c) => c.room_type === cls);
+    const firstAvail = group?.availableRooms[0] || null;
+    setSelectedRoomId(firstAvail ? firstAvail.id : null);
+  }
 
   function handleCheckInChange(nextIn: string) {
     setCheckIn(nextIn);
@@ -377,7 +462,7 @@ export function YeoyuBookingClient({
         >
           {/* LEFT COLUMN */}
           <div className="lg:col-span-8 space-y-6">
-            {/* Step 1: Selectable Room Thumbnail Radio Cards + Dates */}
+            {/* Step 1: Dates -> Select Room Class (max 4) -> Available Room Numbers */}
             <section className="bg-white border border-[#E5E2DA] rounded-[6px] p-5 sm:p-6 space-y-6">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E5E2DA] pb-4">
                 <div className="flex items-center gap-2.5">
@@ -385,116 +470,18 @@ export function YeoyuBookingClient({
                     1
                   </span>
                   <h2 className="text-base font-bold text-[var(--slate)]">
-                    Pilih Kamar &amp; Jadwal Menginap
+                    Pilih Jadwal &amp; Kelas Kamar
                   </h2>
                 </div>
                 <span className="text-xs text-[#6B7678]">
                   {loadingRooms
                     ? "Memeriksa ketersediaan..."
-                    : `${rooms.filter((r) => r.is_bookable).length} dari ${rooms.length} kamar tersedia`}
+                    : `${roomClasses.length} kelas kamar · ${rooms.filter((r) => r.is_bookable).length} unit tersedia`}
                 </span>
               </div>
 
-              {/* 2-Column Selectable Thumbnail Radio-Card Grid */}
-              {rooms.length === 0 ? (
-                <div className="rounded-[6px] border border-dashed border-[#D8D5CC] bg-[#FAF9F6] p-8 text-center text-sm text-[#5A676A]">
-                  Belum ada kamar yang terdaftar di database Hotel Yeoyu.
-                </div>
-              ) : (
-                <div
-                  role="radiogroup"
-                  aria-label="Pilihan kamar tersedia"
-                  className="grid sm:grid-cols-2 gap-3.5"
-                >
-                  {rooms.map((room) => {
-                    const isSelected = room.id === selectedRoomId;
-                    const disabled = !room.is_bookable;
-                    return (
-                      <button
-                        key={room.id}
-                        type="button"
-                        role="radio"
-                        aria-checked={isSelected}
-                        onClick={() => {
-                          setSelectedRoomId(room.id);
-                          setError(null);
-                        }}
-                        className={`relative text-left rounded-[6px] border p-3 flex items-center gap-3.5 transition-all cursor-pointer ${
-                          isSelected
-                            ? "border-[var(--teal)] border-[1.5px] bg-[#F2F9F8] shadow-sm"
-                            : disabled
-                            ? "border-[#E5E2DA] bg-[#F7F6F3] opacity-75 hover:opacity-90"
-                            : "border-[#E5E2DA] bg-white hover:border-[#B9DEDA] hover:bg-[#FAF9F6]"
-                        }`}
-                      >
-                        {/* Top-right circular checkmark when selected */}
-                        {isSelected && (
-                          <span
-                            aria-hidden="true"
-                            className="absolute top-2.5 right-2.5 w-5 h-5 rounded-full bg-[var(--teal)] text-white flex items-center justify-center"
-                          >
-                            <Check className="w-3 h-3" />
-                          </span>
-                        )}
-
-                        {/* Square-rounded thumbnail */}
-                        <div className="w-20 h-20 rounded-[4px] overflow-hidden bg-[#EAE7DF] shrink-0">
-                          {/* eslint-disable-next-line @next/next/no-img-element */}
-                          <img
-                            src={room.image}
-                            alt={room.title}
-                            className="w-full h-full object-cover"
-                          />
-                        </div>
-
-                        {/* Metadata */}
-                        <div className="min-w-0 flex-1 pr-5 space-y-1">
-                          <div className="font-brand text-lg font-semibold text-[var(--slate)] leading-tight truncate">
-                            {room.title}
-                          </div>
-                          <div className="flex items-center gap-1.5 text-[11px] text-[#6B7678]">
-                            <Users
-                              aria-hidden="true"
-                              className="w-3 h-3 shrink-0"
-                            />
-                            <span>
-                              Maks. {room.capacity} tamu · Lt.{room.floor}
-                            </span>
-                          </div>
-                          <div className="font-mono-code text-xs font-bold text-[var(--slate)]">
-                            {formatRupiah(room.price_per_night)}{" "}
-                            <span className="font-sans font-normal text-[#6B7678]">
-                              / malam
-                            </span>
-                          </div>
-                          <div>
-                            <span
-                              className={`inline-flex items-center rounded-[4px] px-2 py-0.5 text-[10px] font-semibold ${
-                                room.is_bookable
-                                  ? "bg-[#EAF5F4] text-[#175E5B]"
-                                  : room.availability_status === "booked"
-                                  ? "bg-[#FDF0F1] text-[#9B2C2C]"
-                                  : "bg-[#EFECE6] text-[#5A676A]"
-                              }`}
-                            >
-                              {room.is_bookable
-                                ? "Tersedia untuk tanggal ini"
-                                : room.availability_status === "booked"
-                                ? "Sudah dipesan tanggal ini"
-                                : room.availability_status === "maintenance"
-                                ? "Dalam perawatan"
-                                : "Tidak tersedia"}
-                            </span>
-                          </div>
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-
               {/* 3-Column Date & Guest Inputs */}
-              <div className="grid sm:grid-cols-3 gap-4 pt-4 border-t border-[#E5E2DA]">
+              <div className="grid sm:grid-cols-3 gap-4">
                 <div className="space-y-1.5">
                   <label
                     htmlFor="pesan-checkin"
@@ -554,6 +541,191 @@ export function YeoyuBookingClient({
                     ))}
                   </select>
                 </div>
+              </div>
+
+              {/* 2-Column Selectable Room CLASS Radio Cards (max 4 classes!) */}
+              <div className="space-y-2.5 pt-4 border-t border-[#E5E2DA]">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-xs font-bold uppercase tracking-[0.08em] text-[var(--slate)]">
+                    Pilih Kelas Kamar
+                  </h3>
+                  <span className="text-[11px] text-[#6B7678]">
+                    Klik kelas untuk melihat kamar yang tersedia
+                  </span>
+                </div>
+
+                {roomClasses.length === 0 ? (
+                  <div className="rounded-[6px] border border-dashed border-[#D8D5CC] bg-[#FAF9F6] p-8 text-center text-sm text-[#5A676A]">
+                    Belum ada kamar yang terdaftar di database Hotel Yeoyu.
+                  </div>
+                ) : (
+                  <div
+                    role="radiogroup"
+                    aria-label="Pilihan kelas kamar"
+                    className="grid sm:grid-cols-2 gap-3.5"
+                  >
+                    {roomClasses.map((cls) => {
+                      const isSelected = cls.room_type === selectedClass;
+                      const availCount = cls.availableRooms.length;
+                      const isFull = availCount === 0;
+                      return (
+                        <button
+                          key={cls.room_type}
+                          type="button"
+                          role="radio"
+                          aria-checked={isSelected}
+                          onClick={() => handleSelectClass(cls.room_type)}
+                          className={`relative text-left rounded-[6px] border p-3 flex items-center gap-3.5 transition-all cursor-pointer ${
+                            isSelected
+                              ? "border-[var(--teal)] border-[1.5px] bg-[#F2F9F8] shadow-sm"
+                              : isFull
+                              ? "border-[#E5E2DA] bg-[#F7F6F3] opacity-75 hover:opacity-90"
+                              : "border-[#E5E2DA] bg-white hover:border-[#B9DEDA] hover:bg-[#FAF9F6]"
+                          }`}
+                        >
+                          {/* Top-right circular checkmark when selected */}
+                          {isSelected && (
+                            <span
+                              aria-hidden="true"
+                              className="absolute top-2.5 right-2.5 w-5 h-5 rounded-full bg-[var(--teal)] text-white flex items-center justify-center"
+                            >
+                              <Check className="w-3 h-3" />
+                            </span>
+                          )}
+
+                          {/* Square-rounded thumbnail */}
+                          <div className="w-20 h-20 rounded-[4px] overflow-hidden bg-[#EAE7DF] shrink-0">
+                            {/* eslint-disable-next-line @next/next/no-img-element */}
+                            <img
+                              src={cls.sample.image}
+                              alt={cls.label}
+                              className="w-full h-full object-cover"
+                            />
+                          </div>
+
+                          {/* Metadata */}
+                          <div className="min-w-0 flex-1 pr-5 space-y-1">
+                            <div className="font-brand text-xl font-semibold text-[var(--slate)] leading-tight truncate">
+                              {cls.label}
+                            </div>
+                            <div className="flex items-center gap-1.5 text-[11px] text-[#6B7678]">
+                              <Users
+                                aria-hidden="true"
+                                className="w-3 h-3 shrink-0"
+                              />
+                              <span>
+                                Maks. {cls.maxCapacity} tamu · {cls.sample.area_sqm} m²
+                              </span>
+                            </div>
+                            <div className="font-mono-code text-xs font-bold text-[var(--slate)]">
+                              {formatRupiah(cls.minPrice)}{" "}
+                              <span className="font-sans font-normal text-[#6B7678]">
+                                / malam
+                              </span>
+                            </div>
+                            <div>
+                              <span
+                                className={`inline-flex items-center rounded-[4px] px-2 py-0.5 text-[10px] font-semibold ${
+                                  !isFull
+                                    ? "bg-[#EAF5F4] text-[#175E5B]"
+                                    : "bg-[#FDF0F1] text-[#9B2C2C]"
+                                }`}
+                              >
+                                {!isFull
+                                  ? `${availCount} kamar tersedia`
+                                  : "Penuh tanggal ini"}
+                              </span>
+                            </div>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* Available Room Numbers — ONLY revealed after choosing a class! */}
+              <div className="pt-4 border-t border-[#E5E2DA] space-y-3">
+                {!activeClassGroup ? (
+                  <div className="rounded-[6px] border border-dashed border-[#D8D5CC] bg-[#FAF9F6] px-4 py-5 text-center text-xs text-[#5A676A]">
+                    Pilih salah satu <strong>kelas kamar</strong> di atas
+                    terlebih dahulu untuk menampilkan nomor kamar yang tersedia
+                    pada tanggal{" "}
+                    <strong className="text-[var(--slate)]">
+                      {formatDateId(checkIn)} – {formatDateId(checkOut)}
+                    </strong>
+                    .
+                  </div>
+                ) : availableRoomsInClass.length === 0 ? (
+                  <div className="rounded-[6px] border border-[#f5c2c7] bg-[#fdf0f1] px-4 py-4 text-xs text-[#9b2c2c] flex items-start gap-2.5">
+                    <AlertCircle
+                      aria-hidden="true"
+                      className="w-4 h-4 shrink-0 mt-0.5"
+                    />
+                    <span>
+                      Semua kamar <strong>{activeClassGroup.label}</strong>{" "}
+                      sudah terpesan pada tanggal yang dipilih. Silakan pilih
+                      kelas kamar lain atau ubah tanggal menginap Anda.
+                    </span>
+                  </div>
+                ) : (
+                  <div className="space-y-2.5 animate-panel-in">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h3 className="text-xs font-bold uppercase tracking-[0.08em] text-[var(--slate)]">
+                        Kamar Tersedia — {activeClassGroup.label} (
+                        {availableRoomsInClass.length} unit)
+                      </h3>
+                      <span className="text-[11px] text-[#6B7678]">
+                        Pilih nomor kamar yang Anda inginkan
+                      </span>
+                    </div>
+
+                    <div
+                      role="radiogroup"
+                      aria-label={`Nomor kamar tersedia kelas ${activeClassGroup.room_type}`}
+                      className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2.5"
+                    >
+                      {availableRoomsInClass.map((unit) => {
+                        const isPicked = unit.id === selectedRoomId;
+                        return (
+                          <button
+                            key={unit.id}
+                            type="button"
+                            role="radio"
+                            aria-checked={isPicked}
+                            onClick={() => {
+                              setSelectedRoomId(unit.id);
+                              setError(null);
+                            }}
+                            className={`relative rounded-[6px] border px-3 py-2.5 text-left transition-all cursor-pointer ${
+                              isPicked
+                                ? "border-[var(--teal)] border-[1.5px] bg-[#F2F9F8] shadow-sm"
+                                : "border-[#E5E2DA] bg-white hover:border-[#B9DEDA] hover:bg-[#FAF9F6]"
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-mono-code text-xs font-bold text-[var(--slate)]">
+                                No. {unit.room_number}
+                              </span>
+                              {isPicked && (
+                                <span
+                                  aria-hidden="true"
+                                  className="w-4 h-4 rounded-full bg-[var(--teal)] text-white flex items-center justify-center shrink-0"
+                                >
+                                  <Check className="w-2.5 h-2.5" />
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[11px] text-[#6B7678] mt-0.5">
+                              Lantai {unit.floor} ·{" "}
+                              {formatRupiah(unit.price_per_night)}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
               </div>
             </section>
 
@@ -667,12 +839,16 @@ export function YeoyuBookingClient({
           {/* RIGHT COLUMN: STICKY RINGKASAN RESERVASI */}
           <aside className="lg:col-span-4 lg:sticky lg:top-24 space-y-4">
             <div className="bg-white border border-[#E5E2DA] rounded-[6px] overflow-hidden">
-              {selectedRoom && (
+              {(selectedRoom || activeClassGroup) && (
                 <div className="aspect-[16/9] bg-[#EAE7DF] overflow-hidden">
                   {/* eslint-disable-next-line @next/next/no-img-element */}
                   <img
-                    src={selectedRoom.image}
-                    alt={selectedRoom.title}
+                    src={
+                      selectedRoom?.image ||
+                      activeClassGroup?.sample.image ||
+                      "/images/yeoyu/room-standard.jpg"
+                    }
+                    alt={selectedRoom?.title || activeClassGroup?.label || "Kamar"}
                     className="w-full h-full object-cover"
                   />
                 </div>
@@ -684,12 +860,21 @@ export function YeoyuBookingClient({
                     Ringkasan Reservasi
                   </div>
                   <h3 className="font-brand text-2xl text-[var(--slate)] mt-0.5 leading-tight">
-                    {selectedRoom ? selectedRoom.title : "Belum ada kamar dipilih"}
+                    {selectedRoom
+                      ? `${activeClassGroup?.label || selectedRoom.room_type} · No. ${selectedRoom.room_number}`
+                      : activeClassGroup
+                      ? activeClassGroup.label
+                      : "Pilih Kelas Kamar Dulu"}
                   </h3>
-                  {selectedRoom && (
+                  {selectedRoom ? (
                     <p className="text-xs text-[#6B7678] mt-0.5">
-                      Tipe {selectedRoom.room_type} · {selectedRoom.area_sqm} m²
-                      · {selectedRoom.bed_type}
+                      Lantai {selectedRoom.floor} · {selectedRoom.area_sqm} m² ·{" "}
+                      {selectedRoom.bed_type}
+                    </p>
+                  ) : (
+                    <p className="text-xs text-[#6B7678] mt-0.5">
+                      Klik salah satu kelas kamar di sebelah kiri untuk melihat
+                      unit tersedia dan total biaya.
                     </p>
                   )}
                 </div>
