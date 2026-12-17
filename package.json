@@ -9,6 +9,8 @@
     "lint": "next lint",
     "db:setup": "node scripts/setup-db.mjs",
     "db:migrate-payments": "node scripts/migrate-payments.mjs",
+    "db:migrate-guest": "node scripts/migrate-guest-booking.mjs",
+    "db:migrate-gateway": "node scripts/migrate-payment-gateway.mjs",
     "db:reset": "node scripts/reset-db.mjs"
   },
   "dependencies": {

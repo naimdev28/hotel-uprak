@@ -19,7 +19,11 @@ import { AppShell } from "./AppShell";
 import { PaymentMethodBadge, PaymentStatusBadge } from "./StatusBadge";
 import { TablePagination } from "./RoomVisuals";
 import { PaymentProofDrawer } from "./PaymentProofDrawer";
-import { formatDateTimeId, formatRupiah } from "@/lib/format";
+import {
+  formatDateTimeId,
+  formatRupiah,
+  GATEWAY_CHANNEL_LABELS,
+} from "@/lib/format";
 import type {
   BankAccountRecord,
   PaymentMethod,
@@ -41,9 +45,7 @@ export function PetugasPaymentsView({ user }: { user: SessionUser }) {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
-  const [statusFilter, setStatusFilter] = useState<string>(
-    "pending_verification"
-  );
+  const [statusFilter, setStatusFilter] = useState<string>("all");
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
   const [selectedPayment, setSelectedPayment] = useState<PaymentRecord | null>(
@@ -127,10 +129,16 @@ export function PetugasPaymentsView({ user }: { user: SessionUser }) {
   const counts = useMemo(
     () => ({
       all: payments.length,
+      pending_payment: payments.filter((p) => p.status === "pending_payment")
+        .length,
       pending_verification: payments.filter(
         (p) => p.status === "pending_verification"
       ).length,
       paid: payments.filter((p) => p.status === "paid").length,
+      expired: payments.filter((p) => p.status === "expired").length,
+      failed: payments.filter(
+        (p) => p.status === "failed" || p.status === "rejected"
+      ).length,
       rejected: payments.filter((p) => p.status === "rejected").length,
       paidTotal: payments
         .filter((p) => p.status === "paid")
@@ -147,7 +155,9 @@ export function PetugasPaymentsView({ user }: { user: SessionUser }) {
         !q ||
         p.booking_code.toLowerCase().includes(q) ||
         p.guest_name.toLowerCase().includes(q) ||
-        p.room_number.toLowerCase().includes(q);
+        p.room_number.toLowerCase().includes(q) ||
+        (p.gateway_transaction_id || "").toLowerCase().includes(q) ||
+        (p.gateway_order_id || "").toLowerCase().includes(q);
       return matchStatus && matchQuery;
     });
   }, [payments, statusFilter, search]);
@@ -608,14 +618,29 @@ export function PetugasPaymentsView({ user }: { user: SessionUser }) {
 
             <div className="flex items-center gap-4 overflow-x-auto">
               {[
+                { key: "all", label: "Semua", count: counts.all },
+                {
+                  key: "pending_payment",
+                  label: "Menunggu Pembayaran",
+                  count: counts.pending_payment,
+                },
                 {
                   key: "pending_verification",
                   label: "Menunggu Verifikasi",
                   count: counts.pending_verification,
                 },
-                { key: "paid", label: "Lunas", count: counts.paid },
+                { key: "paid", label: "Berhasil", count: counts.paid },
+                {
+                  key: "expired",
+                  label: "Kedaluwarsa",
+                  count: counts.expired,
+                },
+                {
+                  key: "failed",
+                  label: "Gagal",
+                  count: payments.filter((p) => p.status === "failed").length,
+                },
                 { key: "rejected", label: "Ditolak", count: counts.rejected },
-                { key: "all", label: "Semua", count: counts.all },
               ].map((tab) => {
                 const active = statusFilter === tab.key;
                 return (
@@ -651,16 +676,19 @@ export function PetugasPaymentsView({ user }: { user: SessionUser }) {
               <thead>
                 <tr className="border-b border-[var(--border)] bg-[var(--surface-muted)] text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--ink-secondary)]">
                   <th scope="col" className="py-3 px-4">
-                    Booking &amp; Tamu
+                    Pemesan &amp; Booking
                   </th>
                   <th scope="col" className="py-3 px-4">
                     Kamar
                   </th>
                   <th scope="col" className="py-3 px-4">
+                    ID Transaksi
+                  </th>
+                  <th scope="col" className="py-3 px-4">
                     Metode
                   </th>
                   <th scope="col" className="py-3 px-4 text-right">
-                    Total Tagihan
+                    Total Pembayaran
                   </th>
                   <th scope="col" className="py-3 px-4">
                     Status
@@ -673,14 +701,14 @@ export function PetugasPaymentsView({ user }: { user: SessionUser }) {
               <tbody className="divide-y divide-[var(--border)]">
                 {loading ? (
                   <tr>
-                    <td colSpan={6} className="py-5 px-4">
+                    <td colSpan={7} className="py-5 px-4">
                       <div className="h-4 bg-[#e8eeee] rounded-[4px] animate-pulse" />
                     </td>
                   </tr>
                 ) : paginatedPayments.length === 0 ? (
                   <tr>
                     <td
-                      colSpan={6}
+                      colSpan={7}
                       className="py-12 px-4 text-center text-sm text-[var(--ink-secondary)]"
                     >
                       {statusFilter === "pending_verification"
@@ -702,7 +730,7 @@ export function PetugasPaymentsView({ user }: { user: SessionUser }) {
                           {p.guest_name}
                         </div>
                         <div className="text-[11px] text-[var(--ink-secondary)]">
-                          Dikirim {formatDateTimeId(p.created_at)}
+                          {formatDateTimeId(p.paid_at || p.created_at)}
                         </div>
                       </td>
                       <td className="py-3.5 px-4 whitespace-nowrap">
@@ -714,17 +742,41 @@ export function PetugasPaymentsView({ user }: { user: SessionUser }) {
                         </div>
                       </td>
                       <td className="py-3.5 px-4">
+                        <div
+                          className="font-mono-code text-xs text-[var(--slate)] max-w-[170px] truncate"
+                          title={
+                            p.gateway_transaction_id ||
+                            p.gateway_order_id ||
+                            `PAY-${p.id}`
+                          }
+                        >
+                          {p.gateway_transaction_id ||
+                            p.gateway_order_id ||
+                            `PAY-${p.id}`}
+                        </div>
+                        <div className="text-[11px] text-[var(--ink-secondary)]">
+                          {p.gateway_provider === "midtrans"
+                            ? "Midtrans"
+                            : "Manual"}
+                        </div>
+                      </td>
+                      <td className="py-3.5 px-4">
                         <PaymentMethodBadge method={p.payment_method} />
-                        {p.payment_method === "bank_transfer" &&
-                          p.bank_name_snapshot && (
-                            <div className="inline-flex items-center gap-1 text-[11px] text-[var(--ink-secondary)] mt-1 ml-1.5">
-                              <Building2
-                                aria-hidden="true"
-                                className="w-3 h-3"
-                              />
-                              <span>{p.bank_name_snapshot}</span>
-                            </div>
-                          )}
+                        {p.gateway_bank && p.gateway_bank !== "qris" ? (
+                          <div className="text-[11px] text-[var(--ink-secondary)] mt-1">
+                            {GATEWAY_CHANNEL_LABELS[p.gateway_bank] ||
+                              p.bank_name_snapshot}
+                          </div>
+                        ) : p.payment_method === "bank_transfer" &&
+                          p.bank_name_snapshot ? (
+                          <div className="inline-flex items-center gap-1 text-[11px] text-[var(--ink-secondary)] mt-1 ml-1.5">
+                            <Building2
+                              aria-hidden="true"
+                              className="w-3 h-3"
+                            />
+                            <span>{p.bank_name_snapshot}</span>
+                          </div>
+                        ) : null}
                       </td>
                       <td className="py-3.5 px-4 text-right font-mono-code text-xs font-semibold text-[var(--slate)] whitespace-nowrap">
                         {formatRupiah(p.amount)}
@@ -744,7 +796,9 @@ export function PetugasPaymentsView({ user }: { user: SessionUser }) {
                         >
                           <Eye aria-hidden="true" className="w-3.5 h-3.5" />
                           <span>
-                            {p.status === "pending_verification"
+                            {p.gateway_provider === "midtrans"
+                              ? "Detail & Sinkron"
+                              : p.status === "pending_verification"
                               ? "Periksa & Verifikasi"
                               : "Lihat Bukti"}
                           </span>

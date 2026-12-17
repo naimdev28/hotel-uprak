@@ -160,6 +160,10 @@ export function PaymentStatusBadge({ status }: { status: PaymentStatus }) {
       pill: "bg-[#f1f4f5] text-[#526066] border-[#d7e0e2]",
       dot: "bg-[#718096]",
     },
+    pending_payment: {
+      pill: "bg-[#fef6e7] text-[#8a580c] border-[#f0d8a8]",
+      dot: "bg-[#d69e2e]",
+    },
     pending_verification: {
       pill: "bg-[#fef6e7] text-[#8a580c] border-[#f0d8a8]",
       dot: "bg-[#d69e2e]",
@@ -168,21 +172,31 @@ export function PaymentStatusBadge({ status }: { status: PaymentStatus }) {
       pill: "bg-[#eaf5f4] text-[#175e5b] border-[#b9deda]",
       dot: "bg-[#278c88]",
     },
+    expired: {
+      pill: "bg-[#f1f4f5] text-[#526066] border-[#d7e0e2]",
+      dot: "bg-[#718096]",
+    },
+    failed: {
+      pill: "bg-[#fdf0f1] text-[#9b2c2c] border-[#f5c2c7]",
+      dot: "bg-[#c53030]",
+    },
     rejected: {
       pill: "bg-[#fdf0f1] text-[#9b2c2c] border-[#f5c2c7]",
       dot: "bg-[#c53030]",
     },
   };
 
+  const style = styles[status] || styles.unpaid;
+
   return (
     <span
-      className={`inline-flex items-center gap-1.5 rounded-[4px] border px-2 py-0.5 text-xs font-medium whitespace-nowrap ${styles[status].pill}`}
+      className={`inline-flex items-center gap-1.5 rounded-[4px] border px-2 py-0.5 text-xs font-medium whitespace-nowrap ${style.pill}`}
     >
       <span
         aria-hidden="true"
-        className={`w-1.5 h-1.5 rounded-full ${styles[status].dot}`}
+        className={`w-1.5 h-1.5 rounded-full ${style.dot}`}
       />
-      <span>{PAYMENT_STATUS_LABELS[status]}</span>
+      <span>{PAYMENT_STATUS_LABELS[status] || status}</span>
     </span>
   );
 }

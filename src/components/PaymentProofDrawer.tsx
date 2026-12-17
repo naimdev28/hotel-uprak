@@ -6,6 +6,8 @@ import {
   CheckCircle2,
   ExternalLink,
   FileText,
+  RefreshCw,
+  ShieldCheck,
   X,
   XCircle,
 } from "lucide-react";
@@ -14,6 +16,7 @@ import {
   formatDateId,
   formatDateTimeId,
   formatRupiah,
+  GATEWAY_CHANNEL_LABELS,
 } from "@/lib/format";
 import type { PaymentRecord } from "@/lib/types";
 
@@ -32,6 +35,7 @@ export function PaymentProofDrawer({
   const [submitting, setSubmitting] = useState<"paid" | "rejected" | null>(
     null
   );
+  const [syncing, setSyncing] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -51,9 +55,41 @@ export function PaymentProofDrawer({
 
   if (!payment) return null;
 
-  const isPdf =
-    payment.proof_content_type === "application/pdf" ||
-    payment.proof_url.toLowerCase().includes(".pdf");
+  const isGateway = payment.gateway_provider === "midtrans";
+  const isPdf = Boolean(
+    payment.proof_url &&
+      (payment.proof_content_type === "application/pdf" ||
+        payment.proof_url.toLowerCase().includes(".pdf"))
+  );
+
+  async function handleSyncGateway() {
+    if (!payment) return;
+    setSyncing(true);
+    setError(null);
+    try {
+      const res = await fetch("/api/payments/gateway/status", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ payment_id: payment.id }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || "Gagal menyinkronkan status Midtrans.");
+      }
+      await onVerified(
+        `Status transaksi ${payment.gateway_order_id || payment.booking_code} disinkronkan dari Midtrans (${data.gateway_status}).`
+      );
+      onClose();
+    } catch (err: unknown) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Gagal menyinkronkan status Midtrans."
+      );
+    } finally {
+      setSyncing(false);
+    }
+  }
 
   async function handleAction(nextStatus: "paid" | "rejected") {
     if (!payment) return;
@@ -155,52 +191,135 @@ export function PaymentProofDrawer({
             </span>
           </div>
 
-          {/* Proof Viewer */}
-          <div className="space-y-2">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-[var(--slate)]">
-                Bukti Pembayaran (Penyimpanan Permanen)
-              </span>
-              <a
-                href={payment.proof_url}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--teal)] hover:underline"
-              >
-                <span>Buka Ukuran Penuh</span>
-                <ExternalLink aria-hidden="true" className="w-3 h-3" />
-              </a>
-            </div>
-            <div className="rounded-[6px] border border-[var(--border-strong)] bg-[var(--bg-canvas)] p-3 flex items-center justify-center min-h-48">
-              {isPdf ? (
-                <div className="text-center space-y-2 py-6">
-                  <FileText
-                    aria-hidden="true"
-                    className="w-10 h-10 text-[var(--teal)] mx-auto"
-                  />
-                  <p className="text-xs font-medium text-[var(--slate)]">
-                    Dokumen Bukti Pembayaran (PDF)
-                  </p>
-                  <a
-                    href={payment.proof_url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="btn-secondary text-xs py-1.5"
-                  >
-                    <ExternalLink aria-hidden="true" className="w-3.5 h-3.5" />
-                    <span>Buka Dokumen PDF</span>
-                  </a>
+          {/* Proof Viewer or Gateway Transaction Details */}
+          {isGateway ? (
+            <div className="rounded-[6px] border border-[var(--soft-teal)] bg-[var(--soft-teal-tint)]/50 p-4 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#175e5b]">
+                  <ShieldCheck aria-hidden="true" className="w-4 h-4" />
+                  <span>Transaksi Payment Gateway (Midtrans)</span>
                 </div>
-              ) : (
-                // eslint-disable-next-line @next/next/no-img-element
-                <img
-                  src={payment.proof_url}
-                  alt={`Bukti pembayaran ${payment.booking_code}`}
-                  className="max-h-80 w-auto rounded-[4px] object-contain"
-                />
+                {payment.gateway_raw_status && (
+                  <span className="font-mono-code text-[11px] uppercase text-[#175e5b]">
+                    {payment.gateway_raw_status}
+                  </span>
+                )}
+              </div>
+
+              <dl className="space-y-1.5 text-xs">
+                <div className="flex justify-between gap-3">
+                  <dt className="text-[var(--ink-secondary)]">ID Transaksi</dt>
+                  <dd className="font-mono-code font-semibold text-[var(--slate)] break-all text-right">
+                    {payment.gateway_transaction_id || "-"}
+                  </dd>
+                </div>
+                <div className="flex justify-between gap-3">
+                  <dt className="text-[var(--ink-secondary)]">Order ID</dt>
+                  <dd className="font-mono-code text-[var(--slate)] break-all text-right">
+                    {payment.gateway_order_id || "-"}
+                  </dd>
+                </div>
+                <div className="flex justify-between gap-3">
+                  <dt className="text-[var(--ink-secondary)]">Kanal</dt>
+                  <dd className="font-semibold text-[var(--slate)] text-right">
+                    {payment.gateway_bank
+                      ? GATEWAY_CHANNEL_LABELS[payment.gateway_bank] ||
+                        payment.gateway_bank
+                      : payment.bank_name_snapshot || "-"}
+                  </dd>
+                </div>
+                {payment.va_number && (
+                  <div className="flex justify-between gap-3">
+                    <dt className="text-[var(--ink-secondary)]">
+                      {payment.biller_code ? "Biller / Bill Key" : "Virtual Account"}
+                    </dt>
+                    <dd className="font-mono-code font-semibold text-[var(--slate)] text-right">
+                      {payment.biller_code ? `${payment.biller_code} / ` : ""}
+                      {payment.va_number}
+                    </dd>
+                  </div>
+                )}
+                {payment.expires_at && (
+                  <div className="flex justify-between gap-3">
+                    <dt className="text-[var(--ink-secondary)]">Batas Waktu</dt>
+                    <dd className="font-mono-code text-right">
+                      {formatDateTimeId(payment.expires_at)}
+                    </dd>
+                  </div>
+                )}
+                {payment.paid_at && (
+                  <div className="flex justify-between gap-3">
+                    <dt className="text-[var(--ink-secondary)]">Waktu Lunas</dt>
+                    <dd className="font-mono-code font-semibold text-[#175e5b] text-right">
+                      {formatDateTimeId(payment.paid_at)}
+                    </dd>
+                  </div>
+                )}
+              </dl>
+
+              {payment.qr_code_url && (
+                <div className="pt-2 flex justify-center">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    src={payment.qr_code_url}
+                    alt={`QRIS ${payment.booking_code}`}
+                    className="w-40 h-40 object-contain bg-white p-2 rounded-[4px] border border-[var(--border)]"
+                  />
+                </div>
               )}
+
+              <p className="text-[11px] text-[#264c4a]">
+                Status transaksi online divalidasi otomatis melalui webhook
+                Midtrans dan Status API backend (tidak diubah secara manual).
+              </p>
             </div>
-          </div>
+          ) : payment.proof_url ? (
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-[var(--slate)]">
+                  Bukti Pembayaran (Penyimpanan Permanen)
+                </span>
+                <a
+                  href={payment.proof_url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--teal)] hover:underline"
+                >
+                  <span>Buka Ukuran Penuh</span>
+                  <ExternalLink aria-hidden="true" className="w-3 h-3" />
+                </a>
+              </div>
+              <div className="rounded-[6px] border border-[var(--border-strong)] bg-[var(--bg-canvas)] p-3 flex items-center justify-center min-h-48">
+                {isPdf ? (
+                  <div className="text-center space-y-2 py-6">
+                    <FileText
+                      aria-hidden="true"
+                      className="w-10 h-10 text-[var(--teal)] mx-auto"
+                    />
+                    <p className="text-xs font-medium text-[var(--slate)]">
+                      Dokumen Bukti Pembayaran (PDF)
+                    </p>
+                    <a
+                      href={payment.proof_url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="btn-secondary text-xs py-1.5"
+                    >
+                      <ExternalLink aria-hidden="true" className="w-3.5 h-3.5" />
+                      <span>Buka Dokumen PDF</span>
+                    </a>
+                  </div>
+                ) : (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={payment.proof_url}
+                    alt={`Bukti pembayaran ${payment.booking_code}`}
+                    className="max-h-80 w-auto rounded-[4px] object-contain"
+                  />
+                )}
+              </div>
+            </div>
+          ) : null}
 
           {/* Booking & Payment Metadata */}
           <dl className="divide-y divide-[var(--border)] border-y border-[var(--border)] text-sm">
@@ -273,8 +392,8 @@ export function PaymentProofDrawer({
             )}
           </dl>
 
-          {/* Verification Controls */}
-          {canVerify && (
+          {/* Verification Controls (Manual proof payments only) */}
+          {canVerify && !isGateway && (
             <div className="space-y-3 pt-1">
               <div className="space-y-1.5">
                 <label
@@ -300,33 +419,63 @@ export function PaymentProofDrawer({
         </div>
 
         {/* Footer Actions */}
-        {canVerify && (
+        {isGateway ? (
           <div className="pt-5 mt-6 border-t border-[var(--border)] flex flex-wrap items-center justify-end gap-2">
             <button
               type="button"
-              disabled={submitting !== null}
-              onClick={() => handleAction("rejected")}
-              className="inline-flex items-center justify-center gap-1.5 rounded-[6px] border border-[#f5c2c7] bg-[#fdf0f1] px-3.5 py-2 text-xs font-semibold text-[#9b2c2c] hover:bg-[#fae2e4] disabled:opacity-50 cursor-pointer"
+              onClick={onClose}
+              className="btn-secondary text-xs py-2"
             >
-              <XCircle aria-hidden="true" className="w-3.5 h-3.5" />
-              <span>
-                {submitting === "rejected" ? "Memproses..." : "Tolak (Ditolak)"}
-              </span>
+              Tutup
             </button>
             <button
               type="button"
-              disabled={submitting !== null}
-              onClick={() => handleAction("paid")}
+              disabled={syncing}
+              onClick={handleSyncGateway}
               className="btn-primary text-xs py-2"
             >
-              <CheckCircle2 aria-hidden="true" className="w-3.5 h-3.5" />
+              <RefreshCw
+                aria-hidden="true"
+                className={`w-3.5 h-3.5 ${syncing ? "animate-spin" : ""}`}
+              />
               <span>
-                {submitting === "paid"
-                  ? "Memproses..."
-                  : "Verifikasi Valid (Lunas)"}
+                {syncing
+                  ? "Menyinkronkan..."
+                  : "Sinkronisasi Status dari Midtrans"}
               </span>
             </button>
           </div>
+        ) : (
+          canVerify && (
+            <div className="pt-5 mt-6 border-t border-[var(--border)] flex flex-wrap items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={submitting !== null}
+                onClick={() => handleAction("rejected")}
+                className="inline-flex items-center justify-center gap-1.5 rounded-[6px] border border-[#f5c2c7] bg-[#fdf0f1] px-3.5 py-2 text-xs font-semibold text-[#9b2c2c] hover:bg-[#fae2e4] disabled:opacity-50 cursor-pointer"
+              >
+                <XCircle aria-hidden="true" className="w-3.5 h-3.5" />
+                <span>
+                  {submitting === "rejected"
+                    ? "Memproses..."
+                    : "Tolak (Ditolak)"}
+                </span>
+              </button>
+              <button
+                type="button"
+                disabled={submitting !== null}
+                onClick={() => handleAction("paid")}
+                className="btn-primary text-xs py-2"
+              >
+                <CheckCircle2 aria-hidden="true" className="w-3.5 h-3.5" />
+                <span>
+                  {submitting === "paid"
+                    ? "Memproses..."
+                    : "Verifikasi Valid (Lunas)"}
+                </span>
+              </button>
+            </div>
+          )
         )}
       </div>
     </div>

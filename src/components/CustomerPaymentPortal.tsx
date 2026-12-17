@@ -14,7 +14,9 @@ import {
   FileText,
   Printer,
   QrCode,
+  RefreshCw,
   Search,
+  ShieldCheck,
   Upload,
   XCircle,
 } from "lucide-react";
@@ -27,15 +29,26 @@ import {
   formatDateId,
   formatDateTimeId,
   formatRupiah,
+  GATEWAY_CHANNEL_LABELS,
 } from "@/lib/format";
 import type {
   BankAccountRecord,
+  GatewayChannel,
   PaymentMethod,
   PaymentRecord,
   PaymentSettingsRecord,
   ReservationStatus,
   RoomType,
 } from "@/lib/types";
+
+interface GatewayChannelOption {
+  id: GatewayChannel;
+  method: "qris" | "bank_transfer";
+  label: string;
+  shortLabel: string;
+  bankName: string;
+  description: string;
+}
 
 interface LookupPayload {
   reservation: {
@@ -54,6 +67,13 @@ interface LookupPayload {
   paymentHistory: PaymentRecord[];
   qris: PaymentSettingsRecord | null;
   bankAccounts: BankAccountRecord[];
+  gateway: {
+    provider: string;
+    configured: boolean;
+    mode: "production" | "sandbox";
+    merchantName: string;
+    channels: GatewayChannelOption[];
+  };
 }
 
 export function CustomerPaymentPortal({
@@ -67,29 +87,43 @@ export function CustomerPaymentPortal({
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
-  const [method, setMethod] = useState<PaymentMethod>("qris");
-  const [selectedBankId, setSelectedBankId] = useState<string>("");
+  // Online gateway state
+  const [selectedGatewayTab, setSelectedGatewayTab] = useState<
+    "qris" | "bank_transfer"
+  >("qris");
+  const [selectedBankChannel, setSelectedBankChannel] =
+    useState<GatewayChannel>("bca");
+  const [creatingCharge, setCreatingCharge] = useState(false);
+  const [checkingStatus, setCheckingStatus] = useState(false);
+  const [switchingMethod, setSwitchingMethod] = useState(false);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  // Optional manual fallback toggle (only shown if Admin configured manual QRIS/bank)
+  const [showManualFallback, setShowManualFallback] = useState(false);
+  const [manualMethod, setManualMethod] = useState<PaymentMethod>("qris");
+  const [selectedManualBankId, setSelectedManualBankId] = useState<string>("");
   const [payerName, setPayerName] = useState("");
   const [notes, setNotes] = useState("");
   const [proofFile, setProofFile] = useState<File | null>(null);
   const [proofPreview, setProofPreview] = useState<string | null>(null);
-  const [submitting, setSubmitting] = useState(false);
-  const [copiedId, setCopiedId] = useState<number | null>(null);
+  const [submittingManual, setSubmittingManual] = useState(false);
 
-  const lookupBooking = useCallback(async (rawCode: string) => {
+  const lookupBooking = useCallback(async (rawCode: string, silent = false) => {
     const cleaned = rawCode.trim().toUpperCase();
     if (!cleaned) {
       setError("Masukkan kode booking Anda (contoh: HTL-2026-1234).");
       return;
     }
 
-    setLoading(true);
-    setError(null);
-    setNotice(null);
+    if (!silent) {
+      setLoading(true);
+      setError(null);
+    }
 
     try {
       const res = await fetch(
-        `/api/payments/lookup?booking_code=${encodeURIComponent(cleaned)}`
+        `/api/payments/lookup?booking_code=${encodeURIComponent(cleaned)}`,
+        { cache: "no-store" }
       );
       const payload = await res.json();
       if (!res.ok) {
@@ -98,24 +132,22 @@ export function CustomerPaymentPortal({
       }
 
       setData(payload);
-      // Choose default available method based on Admin's real configuration
-      const hasQris = Boolean(payload.qris?.qris_image_url);
       const banks: BankAccountRecord[] = payload.bankAccounts || [];
-      if (hasQris) {
-        setMethod("qris");
-      } else if (banks.length > 0) {
-        setMethod("bank_transfer");
-      }
       if (banks.length > 0) {
-        setSelectedBankId(String(banks[0].id));
+        setSelectedManualBankId(String(banks[0].id));
+        if (!payload.qris?.qris_image_url) {
+          setManualMethod("bank_transfer");
+        }
       }
-      setPayerName(payload.reservation?.guest_name || "");
+      setPayerName((prev) => prev || payload.reservation?.guest_name || "");
     } catch (err: unknown) {
-      setError(
-        err instanceof Error ? err.message : "Gagal memuat tagihan booking."
-      );
+      if (!silent) {
+        setError(
+          err instanceof Error ? err.message : "Gagal memuat tagihan booking."
+        );
+      }
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, []);
 
@@ -131,7 +163,140 @@ export function CustomerPaymentPortal({
     };
   }, [proofPreview]);
 
-  function handleFileChange(e: React.ChangeEvent<HTMLInputElement>) {
+  const checkGatewayStatus = useCallback(
+    async (bookingCode: string, silent = false) => {
+      if (!silent) {
+        setCheckingStatus(true);
+        setError(null);
+      }
+      try {
+        const res = await fetch("/api/payments/gateway/status", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ booking_code: bookingCode }),
+        });
+        const payload = await res.json();
+        if (!res.ok) {
+          if (!silent) {
+            throw new Error(
+              payload.error || "Gagal memeriksa status pembayaran."
+            );
+          }
+          return;
+        }
+        await lookupBooking(bookingCode, true);
+        if (!silent) {
+          const st = payload.payment?.status;
+          if (st === "paid") {
+            setNotice(
+              "Pembayaran berhasil dikonfirmasi oleh payment gateway. Booking Anda kini Lunas / Terkonfirmasi."
+            );
+          } else if (st === "expired") {
+            setNotice(
+              "Transaksi sebelumnya telah kedaluwarsa. Anda dapat memilih metode pembayaran untuk membuat tagihan baru."
+            );
+          } else if (st === "failed") {
+            setNotice(
+              "Transaksi sebelumnya gagal. Silakan pilih metode pembayaran kembali."
+            );
+          } else {
+            setNotice(
+              "Status masih Menunggu Pembayaran. Selesaikan transfer/QRIS lalu klik Cek Status kembali."
+            );
+          }
+        }
+      } catch (err: unknown) {
+        if (!silent) {
+          setError(
+            err instanceof Error
+              ? err.message
+              : "Gagal memeriksa status pembayaran."
+          );
+        }
+      } finally {
+        if (!silent) setCheckingStatus(false);
+      }
+    },
+    [lookupBooking]
+  );
+
+  // Automatic background status verification every 6 seconds while payment is pending
+  const latestPayment = data?.latestPayment || null;
+  const activeBookingCode = data?.reservation.booking_code || "";
+
+  useEffect(() => {
+    if (
+      !activeBookingCode ||
+      !data?.gateway.configured ||
+      latestPayment?.status !== "pending_payment" ||
+      latestPayment?.gateway_provider !== "midtrans"
+    ) {
+      return;
+    }
+
+    const timer = setInterval(() => {
+      checkGatewayStatus(activeBookingCode, true);
+    }, 6000);
+    return () => clearInterval(timer);
+  }, [
+    activeBookingCode,
+    data?.gateway.configured,
+    latestPayment?.status,
+    latestPayment?.gateway_provider,
+    checkGatewayStatus,
+  ]);
+
+  async function handleCopyText(key: string, text: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedKey(key);
+      setTimeout(() => setCopiedKey(null), 2000);
+    } catch {
+      // ignore clipboard error
+    }
+  }
+
+  async function handleCreateGatewayPayment(channel: GatewayChannel) {
+    if (!data) return;
+    setCreatingCharge(true);
+    setError(null);
+    setNotice(null);
+
+    try {
+      const res = await fetch("/api/payments/gateway/charge", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          booking_code: data.reservation.booking_code,
+          channel,
+        }),
+      });
+      const payload = await res.json();
+      if (!res.ok) {
+        throw new Error(
+          payload.error || "Gagal membuat instruksi pembayaran."
+        );
+      }
+
+      setSwitchingMethod(false);
+      await lookupBooking(data.reservation.booking_code, true);
+      setNotice(
+        channel === "qris"
+          ? "Kode QRIS resmi berhasil dibuat. Silakan pindai menggunakan aplikasi pembayaran Anda."
+          : `Nomor Virtual Account ${GATEWAY_CHANNEL_LABELS[channel] || channel.toUpperCase()} berhasil dibuat.`
+      );
+    } catch (err: unknown) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Gagal menghubungkan ke payment gateway."
+      );
+    } finally {
+      setCreatingCharge(false);
+    }
+  }
+
+  function handleManualFileChange(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0] || null;
     if (proofPreview) {
       URL.revokeObjectURL(proofPreview);
@@ -143,36 +308,14 @@ export function CustomerPaymentPortal({
     }
   }
 
-  async function handleCopyAccount(account: BankAccountRecord) {
-    try {
-      await navigator.clipboard.writeText(account.account_number);
-      setCopiedId(account.id);
-      setTimeout(() => setCopiedId(null), 2000);
-    } catch {
-      // ignore clipboard error
-    }
-  }
-
-  async function handleSubmitPayment(e: React.FormEvent) {
+  async function handleSubmitManualProof(e: React.FormEvent) {
     e.preventDefault();
-    if (!data) return;
-
-    if (method === "qris" && !data.qris?.qris_image_url) {
-      setError(
-        "Metode QRIS belum dikonfigurasi oleh Admin Hotel. Silakan pilih Transfer Bank."
-      );
-      return;
-    }
-    if (method === "bank_transfer" && !selectedBankId) {
-      setError("Pilih rekening bank tujuan terlebih dahulu.");
-      return;
-    }
-    if (!proofFile) {
-      setError("Unggah file bukti pembayaran terlebih dahulu.");
+    if (!data || !proofFile) {
+      setError("Pilih file bukti pembayaran terlebih dahulu.");
       return;
     }
 
-    setSubmitting(true);
+    setSubmittingManual(true);
     setError(null);
     setNotice(null);
 
@@ -189,7 +332,7 @@ export function CustomerPaymentPortal({
       const uploadJson = await uploadRes.json();
       if (!uploadRes.ok) {
         throw new Error(
-          uploadJson.error || "Gagal mengunggah file bukti pembayaran."
+          uploadJson.error || "Gagal mengunggah bukti pembayaran."
         );
       }
 
@@ -198,9 +341,11 @@ export function CustomerPaymentPortal({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           booking_code: data.reservation.booking_code,
-          payment_method: method,
+          payment_method: manualMethod,
           bank_account_id:
-            method === "bank_transfer" ? Number(selectedBankId) : null,
+            manualMethod === "bank_transfer"
+              ? Number(selectedManualBankId)
+              : null,
           payer_name: payerName.trim() || null,
           proof_url: uploadJson.url,
           proof_pathname: uploadJson.pathname,
@@ -219,49 +364,59 @@ export function CustomerPaymentPortal({
         setProofPreview(null);
       }
       setNotes("");
-      await lookupBooking(data.reservation.booking_code);
+      setShowManualFallback(false);
+      await lookupBooking(data.reservation.booking_code, true);
       setNotice(
-        "Bukti pembayaran berhasil diunggah. Status Anda kini Menunggu Verifikasi oleh Petugas Front Desk."
+        "Bukti pembayaran berhasil diunggah. Status kini Menunggu Verifikasi oleh Petugas Front Desk."
       );
     } catch (err: unknown) {
       setError(
-        err instanceof Error ? err.message : "Gagal memproses pembayaran."
+        err instanceof Error ? err.message : "Gagal memproses bukti bayar."
       );
     } finally {
-      setSubmitting(false);
+      setSubmittingManual(false);
     }
   }
 
-  const latest = data?.latestPayment || null;
-  const currentPaymentStatus = latest?.status || "unpaid";
-  const canSubmitProof =
+  const currentPaymentStatus = latestPayment?.status || "unpaid";
+  const hasActiveGatewayInstruction =
+    latestPayment?.status === "pending_payment" &&
+    latestPayment?.gateway_provider === "midtrans" &&
+    !switchingMethod;
+
+  const canChoosePaymentMethod =
     data &&
     data.reservation.status !== "cancelled" &&
-    (currentPaymentStatus === "unpaid" || currentPaymentStatus === "rejected");
+    (currentPaymentStatus === "unpaid" ||
+      currentPaymentStatus === "expired" ||
+      currentPaymentStatus === "failed" ||
+      currentPaymentStatus === "rejected" ||
+      switchingMethod);
 
-  const hasQris = Boolean(data?.qris?.qris_image_url);
-  const bankAccounts = data?.bankAccounts || [];
-  const selectedBank = bankAccounts.find(
-    (b) => String(b.id) === selectedBankId
+  const bankChannels = (data?.gateway.channels || []).filter(
+    (c) => c.method === "bank_transfer"
   );
+  const hasManualOption =
+    Boolean(data?.qris?.qris_image_url) ||
+    (data?.bankAccounts || []).length > 0;
 
   return (
-    <div className="min-h-screen bg-[var(--bg-canvas)] text-[var(--ink-primary)] flex flex-col">
+    <div className="min-h-screen bg-[#FAF9F6] text-[var(--ink-primary)] flex flex-col">
       {/* Top Yeoyu Brand Header */}
       <header className="no-print bg-[var(--slate)] text-white border-b border-[var(--slate-deep)]">
         <div className="max-w-4xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3 min-w-0">
-            <div className="leading-none">
+            <Link href="/" className="leading-none">
               <div className="font-brand text-[26px] text-white">Yeoyu</div>
               <div className="text-[9px] uppercase tracking-[0.2em] text-[var(--ink-on-slate-muted)] mt-0.5">
-                Portal Pembayaran Tamu
+                Pembayaran Reservasi
               </div>
-            </div>
+            </Link>
           </div>
           <div className="flex items-center gap-3">
             <Link
               href="/"
-              className="inline-flex items-center gap-1.5 rounded-[6px] border border-[var(--slate-border)] bg-[var(--slate-deep)] px-3 py-1.5 text-xs font-medium text-[#d5e3e4] hover:text-white hover:bg-[var(--slate-hover)] transition-colors"
+              className="inline-flex items-center gap-1.5 rounded-[4px] border border-[var(--slate-border)] bg-[var(--slate-deep)] px-3 py-1.5 text-xs font-medium text-[#d5e3e4] hover:text-white hover:bg-[var(--slate-hover)] transition-colors"
             >
               <ArrowLeft aria-hidden="true" className="w-3.5 h-3.5" />
               <span>Beranda Hotel</span>
@@ -277,22 +432,23 @@ export function CustomerPaymentPortal({
       </header>
 
       <main className="flex-1 max-w-4xl w-full mx-auto px-4 sm:px-6 py-8 space-y-6">
-        {/* Booking Lookup Panel */}
+        {/* Booking Lookup */}
         <section className="no-print panel-surface p-5 sm:p-6 space-y-4">
           <div className="space-y-1">
-            <h1 className="text-xl font-bold tracking-tight text-[var(--slate)]">
+            <h1 className="font-brand text-3xl text-[var(--slate)] leading-tight">
               Pembayaran Reservasi Hotel Yeoyu
             </h1>
             <p className="text-sm text-[var(--ink-secondary)]">
-              Masukkan kode booking Anda untuk melihat total tagihan, memilih
-              metode pembayaran (QRIS / Transfer Bank), dan mengunggah bukti
-              pembayaran.
+              Masukkan kode booking Anda untuk melanjutkan pembayaran QRIS atau
+              Virtual Account Bank (BCA, BRI, BNI, Mandiri, Permata, CIMB) tanpa
+              perlu login.
             </p>
           </div>
 
           <form
             onSubmit={(e) => {
               e.preventDefault();
+              setSwitchingMethod(false);
               lookupBooking(codeInput);
             }}
             className="flex flex-col sm:flex-row gap-2.5"
@@ -351,7 +507,7 @@ export function CustomerPaymentPortal({
 
         {data && (
           <div className="space-y-6 animate-panel-in">
-            {/* Booking & Bill Summary */}
+            {/* Booking & Total Bill Summary */}
             <section className="panel-surface overflow-hidden">
               <div className="px-5 py-4 border-b border-[var(--border)] bg-[var(--surface-muted)] flex flex-wrap items-center justify-between gap-3">
                 <div>
@@ -359,7 +515,7 @@ export function CustomerPaymentPortal({
                     {data.reservation.booking_code}
                   </div>
                   <h2 className="text-base font-bold text-[var(--slate)]">
-                    Rincian Tagihan — {data.reservation.guest_name}
+                    Rincian Pemesanan — {data.reservation.guest_name}
                   </h2>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
@@ -401,515 +557,796 @@ export function CustomerPaymentPortal({
 
                 <div className="sm:col-span-5 rounded-[6px] bg-[var(--soft-teal-tint)]/75 border border-[var(--soft-teal)] p-4 sm:text-right">
                   <div className="text-[11px] font-semibold uppercase tracking-[0.08em] text-[#175e5b]">
-                    Total Tagihan
+                    Total Pembayaran
                   </div>
                   <div className="font-mono-code text-2xl font-bold text-[var(--slate)] mt-1">
                     {formatRupiah(data.reservation.total_price)}
                   </div>
                   <div className="text-[11px] text-[var(--ink-secondary)] mt-0.5">
-                    Transfer / bayar sesuai nominal tepat di atas
+                    Nominal terverifikasi otomatis oleh sistem
                   </div>
                 </div>
               </div>
             </section>
 
-            {/* Status Banners */}
-            {data.reservation.status === "cancelled" && (
-              <div className="panel-surface p-5 flex items-start gap-3 border-[#d7e0e2] bg-[#f8fafa]">
-                <XCircle
-                  aria-hidden="true"
-                  className="w-5 h-5 text-[var(--ink-secondary)] shrink-0 mt-0.5"
-                />
-                <div className="space-y-1 text-sm">
-                  <div className="font-semibold text-[var(--slate)]">
-                    Reservasi Dibatalkan
-                  </div>
-                  <p className="text-xs text-[var(--ink-secondary)]">
-                    Reservasi ini telah dibatalkan sehingga tidak memerlukan
-                    pembayaran.
-                  </p>
-                </div>
-              </div>
-            )}
-
-            {latest && latest.status === "pending_verification" && (
-              <section className="panel-surface p-5 sm:p-6 space-y-4 border-[#f0d8a8] bg-[#fffcf2]">
-                <div className="flex items-start gap-3">
-                  <Clock
-                    aria-hidden="true"
-                    className="w-5 h-5 text-[#d69e2e] shrink-0 mt-0.5"
-                  />
-                  <div className="space-y-1">
-                    <h3 className="text-sm font-bold text-[#8a580c]">
-                      Menunggu Verifikasi Petugas
-                    </h3>
-                    <p className="text-xs text-[#6f4b10] leading-relaxed">
-                      Bukti pembayaran Anda telah diterima pada{" "}
-                      <strong>{formatDateTimeId(latest.created_at)}</strong>{" "}
-                      menggunakan metode{" "}
-                      <strong>
-                        {latest.payment_method === "qris"
-                          ? "QRIS"
-                          : `Transfer Bank (${latest.bank_name_snapshot})`}
-                      </strong>
-                      . Petugas Front Desk akan segera memeriksa dan mengonfirmasi
-                      pembayaran Anda.
-                    </p>
-                  </div>
-                </div>
-
-                <div className="rounded-[6px] border border-[#f0d8a8] bg-white p-3.5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
-                  <div className="flex items-center gap-3">
-                    {latest.proof_content_type === "application/pdf" ? (
-                      <FileText
-                        aria-hidden="true"
-                        className="w-8 h-8 text-[var(--teal)] shrink-0"
-                      />
-                    ) : (
-                      // eslint-disable-next-line @next/next/no-img-element
-                      <img
-                        src={latest.proof_url}
-                        alt="Bukti pembayaran yang diunggah"
-                        className="w-14 h-14 rounded-[4px] object-cover border border-[var(--border)]"
-                      />
-                    )}
-                    <div className="text-xs">
-                      <div className="font-semibold text-[var(--slate)]">
-                        Bukti Pembayaran Terunggah
-                      </div>
-                      <div className="text-[var(--ink-secondary)] font-mono-code">
-                        {formatRupiah(latest.amount)}
-                      </div>
-                    </div>
-                  </div>
-                  <a
-                    href={latest.proof_url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="btn-secondary text-xs py-1.5"
-                  >
-                    <span>Lihat Bukti</span>
-                    <ExternalLink aria-hidden="true" className="w-3.5 h-3.5" />
-                  </a>
-                </div>
-              </section>
-            )}
-
-            {latest && latest.status === "paid" && (
-              <section className="panel-surface p-5 sm:p-6 space-y-4 border-[var(--soft-teal)] bg-[#f4fbfa]">
+            {/* STATE 1: PAID / LUNAS CONFIRMATION RECEIPT */}
+            {latestPayment && latestPayment.status === "paid" && (
+              <section className="panel-surface p-6 space-y-5 border-[var(--soft-teal)] bg-[#f4fbfa]">
                 <div className="flex flex-wrap items-start justify-between gap-4">
                   <div className="flex items-start gap-3">
                     <CheckCircle2
                       aria-hidden="true"
-                      className="w-5 h-5 text-[var(--teal)] shrink-0 mt-0.5"
+                      className="w-6 h-6 text-[var(--teal)] shrink-0 mt-0.5"
                     />
                     <div className="space-y-1">
-                      <h3 className="text-sm font-bold text-[#175e5b]">
-                        Pembayaran Terverifikasi — Lunas
+                      <h3 className="text-base font-bold text-[#175e5b]">
+                        Pembayaran Berhasil — Booking Lunas &amp; Terkonfirmasi
                       </h3>
                       <p className="text-xs text-[#264c4a] leading-relaxed">
-                        Terima kasih! Pembayaran Anda sebesar{" "}
+                        Terima kasih! Pembayaran sebesar{" "}
                         <strong className="font-mono-code">
-                          {formatRupiah(latest.amount)}
+                          {formatRupiah(latestPayment.amount)}
                         </strong>{" "}
-                        telah diverifikasi pada{" "}
-                        <strong>{formatDateTimeId(latest.verified_at)}</strong>
-                        {latest.verified_by_name
-                          ? ` oleh ${latest.verified_by_name}`
-                          : ""}
-                        .
+                        telah dikonfirmasi pada{" "}
+                        <strong>
+                          {formatDateTimeId(
+                            latestPayment.paid_at || latestPayment.verified_at
+                          )}
+                        </strong>
+                        . Tunjukkan bukti ini saat tiba di Hotel Yeoyu.
                       </p>
-                      {latest.verification_note && (
-                        <p className="text-xs text-[#175e5b] italic">
-                          Catatan petugas: &ldquo;{latest.verification_note}&rdquo;
-                        </p>
-                      )}
                     </div>
                   </div>
 
                   <button
                     type="button"
                     onClick={() => window.print()}
-                    className="no-print btn-secondary text-xs py-1.5"
+                    className="no-print btn-primary text-xs py-2"
                   >
                     <Printer aria-hidden="true" className="w-3.5 h-3.5" />
-                    <span>Cetak Bukti Lunas</span>
+                    <span>Cetak Bukti Konfirmasi</span>
                   </button>
                 </div>
 
-                <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-[var(--soft-teal)] text-xs">
-                  <div className="flex items-center gap-2">
-                    <span className="text-[var(--ink-secondary)]">Metode:</span>
-                    <PaymentMethodBadge method={latest.payment_method} />
-                    {latest.payment_method === "bank_transfer" &&
-                      latest.bank_name_snapshot && (
-                        <span className="text-[var(--slate)] font-medium">
-                          {latest.bank_name_snapshot} ·{" "}
-                          <span className="font-mono-code">
-                            {latest.account_number_snapshot}
-                          </span>
-                        </span>
-                      )}
+                <dl className="grid sm:grid-cols-2 gap-4 pt-4 border-t border-[var(--soft-teal)] text-xs">
+                  <div>
+                    <dt className="text-[var(--ink-secondary)]">ID Transaksi</dt>
+                    <dd className="mt-0.5 font-mono-code font-semibold text-[var(--slate)] break-all">
+                      {latestPayment.gateway_transaction_id ||
+                        latestPayment.gateway_order_id ||
+                        `PAY-${latestPayment.id}`}
+                    </dd>
                   </div>
-                  <a
-                    href={latest.proof_url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="no-print inline-flex items-center gap-1 font-semibold text-[var(--teal)] hover:underline"
-                  >
-                    <span>Lihat Bukti Bayar</span>
-                    <ExternalLink aria-hidden="true" className="w-3 h-3" />
-                  </a>
+                  <div>
+                    <dt className="text-[var(--ink-secondary)]">
+                      Metode Pembayaran
+                    </dt>
+                    <dd className="mt-0.5 flex items-center gap-2">
+                      <PaymentMethodBadge
+                        method={latestPayment.payment_method}
+                      />
+                      {latestPayment.gateway_bank &&
+                        latestPayment.gateway_bank !== "qris" && (
+                          <span className="font-semibold text-[var(--slate)]">
+                            {GATEWAY_CHANNEL_LABELS[latestPayment.gateway_bank] ||
+                              latestPayment.bank_name_snapshot}
+                          </span>
+                        )}
+                    </dd>
+                  </div>
+                  {latestPayment.va_number && (
+                    <div>
+                      <dt className="text-[var(--ink-secondary)]">
+                        Virtual Account / Kode Bayar
+                      </dt>
+                      <dd className="mt-0.5 font-mono-code font-semibold text-[var(--slate)]">
+                        {latestPayment.biller_code
+                          ? `${latestPayment.biller_code} / `
+                          : ""}
+                        {latestPayment.va_number}
+                      </dd>
+                    </div>
+                  )}
+                  <div>
+                    <dt className="text-[var(--ink-secondary)]">Status</dt>
+                    <dd className="mt-0.5 font-semibold text-[#175e5b]">
+                      Berhasil / Lunas
+                    </dd>
+                  </div>
+                </dl>
+              </section>
+            )}
+
+            {/* STATE 2: ACTIVE MIDTRANS GATEWAY INSTRUCTION (QRIS / VA) */}
+            {hasActiveGatewayInstruction && latestPayment && (
+              <section className="panel-surface overflow-hidden">
+                <div className="px-5 py-4 border-b border-[var(--border)] bg-[#fffcf2] flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5">
+                    <Clock
+                      aria-hidden="true"
+                      className="w-4 h-4 text-[#d69e2e]"
+                    />
+                    <div>
+                      <h3 className="text-sm font-bold text-[#8a580c]">
+                        Menunggu Pembayaran —{" "}
+                        {latestPayment.gateway_bank
+                          ? GATEWAY_CHANNEL_LABELS[latestPayment.gateway_bank] ||
+                            latestPayment.bank_name_snapshot
+                          : "Online Payment"}
+                      </h3>
+                      {latestPayment.expires_at && (
+                        <p className="text-xs text-[#6f4b10]">
+                          Selesaikan pembayaran sebelum{" "}
+                          <strong className="font-mono-code">
+                            {formatDateTimeId(latestPayment.expires_at)}
+                          </strong>
+                        </p>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={checkingStatus}
+                      onClick={() =>
+                        checkGatewayStatus(data.reservation.booking_code)
+                      }
+                      className="btn-primary text-xs py-1.5"
+                    >
+                      <RefreshCw
+                        aria-hidden="true"
+                        className={`w-3.5 h-3.5 ${
+                          checkingStatus ? "animate-spin" : ""
+                        }`}
+                      />
+                      <span>
+                        {checkingStatus
+                          ? "Memeriksa..."
+                          : "Cek Status Pembayaran"}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSwitchingMethod(true)}
+                      className="btn-secondary text-xs py-1.5"
+                    >
+                      Ganti Metode
+                    </button>
+                  </div>
+                </div>
+
+                <div className="p-6 space-y-6">
+                  {latestPayment.payment_method === "qris" ? (
+                    <div className="grid sm:grid-cols-12 gap-6 items-center">
+                      <div className="sm:col-span-5 flex flex-col items-center justify-center rounded-[6px] border border-[var(--border-strong)] bg-white p-4">
+                        {latestPayment.qr_code_url ? (
+                          // eslint-disable-next-line @next/next/no-img-element
+                          <img
+                            src={latestPayment.qr_code_url}
+                            alt={`QRIS pembayaran ${data.reservation.booking_code}`}
+                            className="w-56 h-56 object-contain"
+                          />
+                        ) : (
+                          <div className="py-10 text-xs text-[var(--ink-secondary)] text-center">
+                            QR Code belum tersedia dari gateway.
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="sm:col-span-7 space-y-4">
+                        <div className="space-y-1">
+                          <div className="text-xs font-semibold text-[var(--teal)]">
+                            Pindai QRIS Resmi ({data.gateway.merchantName})
+                          </div>
+                          <div className="font-mono-code text-2xl font-bold text-[var(--slate)]">
+                            {formatRupiah(latestPayment.amount)}
+                          </div>
+                          <p className="text-xs text-[var(--ink-secondary)] leading-relaxed">
+                            Buka aplikasi e-wallet (GoPay, OVO, DANA, ShopeePay)
+                            atau mobile banking berlogo QRIS, lalu pindai kode di
+                            samping. Status booking otomatis menjadi{" "}
+                            <strong>Lunas</strong> setelah pembayaran berhasil.
+                          </p>
+                        </div>
+
+                        <dl className="divide-y divide-[var(--border)] border-y border-[var(--border)] text-xs">
+                          <div className="py-2 flex justify-between gap-3">
+                            <dt className="text-[var(--ink-secondary)]">
+                              ID Transaksi
+                            </dt>
+                            <dd className="font-mono-code font-medium text-[var(--slate)] break-all text-right">
+                              {latestPayment.gateway_transaction_id ||
+                                latestPayment.gateway_order_id}
+                            </dd>
+                          </div>
+                          <div className="py-2 flex justify-between gap-3">
+                            <dt className="text-[var(--ink-secondary)]">
+                              Order ID
+                            </dt>
+                            <dd className="font-mono-code font-medium text-[var(--slate)] text-right">
+                              {latestPayment.gateway_order_id}
+                            </dd>
+                          </div>
+                        </dl>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="space-y-5">
+                      <div className="grid sm:grid-cols-2 gap-4">
+                        {latestPayment.biller_code && (
+                          <div className="rounded-[6px] border border-[var(--border-strong)] bg-[var(--surface-muted)] p-4 space-y-1.5">
+                            <div className="text-xs text-[var(--ink-secondary)]">
+                              Kode Perusahaan (Biller Code Mandiri)
+                            </div>
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-mono-code text-xl font-bold text-[var(--slate)]">
+                                {latestPayment.biller_code}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleCopyText(
+                                    "biller",
+                                    latestPayment.biller_code || ""
+                                  )
+                                }
+                                className="btn-secondary text-xs py-1 px-2.5"
+                              >
+                                {copiedKey === "biller" ? (
+                                  <>
+                                    <Check
+                                      aria-hidden="true"
+                                      className="w-3.5 h-3.5 text-[var(--teal)]"
+                                    />
+                                    <span>Tersalin</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Copy
+                                      aria-hidden="true"
+                                      className="w-3.5 h-3.5"
+                                    />
+                                    <span>Salin</span>
+                                  </>
+                                )}
+                              </button>
+                            </div>
+                          </div>
+                        )}
+
+                        <div
+                          className={`rounded-[6px] border border-[var(--border-strong)] bg-[var(--surface-muted)] p-4 space-y-1.5 ${
+                            latestPayment.biller_code ? "" : "sm:col-span-2"
+                          }`}
+                        >
+                          <div className="text-xs text-[var(--ink-secondary)]">
+                            {latestPayment.biller_code
+                              ? "Kode Bayar (Bill Key)"
+                              : `Nomor Virtual Account (${latestPayment.bank_name_snapshot || "Bank"})`}
+                          </div>
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-mono-code text-xl sm:text-2xl font-bold text-[var(--slate)] tracking-wide break-all">
+                              {latestPayment.va_number || "-"}
+                            </span>
+                            {latestPayment.va_number && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleCopyText(
+                                    "va",
+                                    latestPayment.va_number || ""
+                                  )
+                                }
+                                className="btn-secondary text-xs py-1 px-2.5 shrink-0"
+                              >
+                                {copiedKey === "va" ? (
+                                  <>
+                                    <Check
+                                      aria-hidden="true"
+                                      className="w-3.5 h-3.5 text-[var(--teal)]"
+                                    />
+                                    <span>Tersalin</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Copy
+                                      aria-hidden="true"
+                                      className="w-3.5 h-3.5"
+                                    />
+                                    <span>Salin</span>
+                                  </>
+                                )}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+
+                      <dl className="divide-y divide-[var(--border)] border-y border-[var(--border)] text-xs">
+                        <div className="py-2.5 flex justify-between gap-4">
+                          <dt className="text-[var(--ink-secondary)]">
+                            Nama Penerima
+                          </dt>
+                          <dd className="font-semibold text-[var(--slate)]">
+                            {latestPayment.account_holder_snapshot ||
+                              data.gateway.merchantName}
+                          </dd>
+                        </div>
+                        <div className="py-2.5 flex justify-between gap-4">
+                          <dt className="text-[var(--ink-secondary)]">
+                            Nominal Transfer Tepat
+                          </dt>
+                          <dd className="flex items-center gap-2">
+                            <span className="font-mono-code font-bold text-sm text-[var(--slate)]">
+                              {formatRupiah(latestPayment.amount)}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleCopyText(
+                                  "amount",
+                                  String(latestPayment.amount)
+                                )
+                              }
+                              className="text-[11px] font-semibold text-[var(--teal)] hover:underline cursor-pointer"
+                            >
+                              {copiedKey === "amount" ? "Tersalin" : "Salin"}
+                            </button>
+                          </dd>
+                        </div>
+                        <div className="py-2.5 flex justify-between gap-4">
+                          <dt className="text-[var(--ink-secondary)]">
+                            ID Transaksi
+                          </dt>
+                          <dd className="font-mono-code text-[var(--slate)] break-all text-right">
+                            {latestPayment.gateway_transaction_id ||
+                              latestPayment.gateway_order_id}
+                          </dd>
+                        </div>
+                      </dl>
+
+                      <p className="text-xs text-[var(--ink-secondary)] leading-relaxed">
+                        Transfer tepat sesuai nominal melalui m-Banking,
+                        Internet Banking, atau ATM ke nomor Virtual Account di
+                        atas. Pembayaran terverifikasi otomatis oleh sistem
+                        tanpa perlu mengunggah bukti transfer.
+                      </p>
+                    </div>
+                  )}
+
+                  <div className="flex items-center gap-2 text-[11px] text-[var(--ink-secondary)] pt-2 border-t border-[var(--border)]">
+                    <ShieldCheck
+                      aria-hidden="true"
+                      className="w-3.5 h-3.5 text-[var(--teal)] shrink-0"
+                    />
+                    <span>
+                      Transaksi diverifikasi langsung oleh backend melalui
+                      Midtrans ({data.gateway.mode === "production" ? "Live" : "Sandbox"}). Status diperbarui otomatis.
+                    </span>
+                  </div>
                 </div>
               </section>
             )}
 
-            {latest && latest.status === "rejected" && (
-              <div
-                role="alert"
-                className="panel-surface p-5 border-[#f5c2c7] bg-[#fdf0f1] flex items-start gap-3"
-              >
-                <XCircle
-                  aria-hidden="true"
-                  className="w-5 h-5 text-[#c53030] shrink-0 mt-0.5"
-                />
-                <div className="space-y-1 text-xs">
-                  <div className="text-sm font-bold text-[#9b2c2c]">
-                    Bukti Pembayaran Sebelumnya Ditolak
+            {/* STATE 3: MANUAL PROOF PENDING VERIFICATION */}
+            {latestPayment &&
+              latestPayment.status === "pending_verification" && (
+                <section className="panel-surface p-5 sm:p-6 space-y-4 border-[#f0d8a8] bg-[#fffcf2]">
+                  <div className="flex items-start gap-3">
+                    <Clock
+                      aria-hidden="true"
+                      className="w-5 h-5 text-[#d69e2e] shrink-0 mt-0.5"
+                    />
+                    <div className="space-y-1">
+                      <h3 className="text-sm font-bold text-[#8a580c]">
+                        Menunggu Verifikasi Petugas
+                      </h3>
+                      <p className="text-xs text-[#6f4b10] leading-relaxed">
+                        Bukti pembayaran manual Anda telah diterima pada{" "}
+                        <strong>
+                          {formatDateTimeId(latestPayment.created_at)}
+                        </strong>
+                        . Petugas Front Desk akan segera memverifikasi
+                        pembayaran Anda.
+                      </p>
+                    </div>
                   </div>
-                  <p className="text-[#7f2323]">
-                    Alasan:{" "}
-                    <strong>
-                      {latest.verification_note ||
-                        "Bukti pembayaran tidak valid atau nominal tidak sesuai."}
-                    </strong>
-                  </p>
-                  <p className="text-[#7f2323]">
-                    Silakan pilih metode pembayaran dan unggah ulang bukti
-                    pembayaran yang valid di bawah ini.
-                  </p>
+                  {latestPayment.proof_url && (
+                    <a
+                      href={latestPayment.proof_url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="btn-secondary text-xs py-1.5"
+                    >
+                      <span>Lihat Bukti Terunggah</span>
+                      <ExternalLink aria-hidden="true" className="w-3.5 h-3.5" />
+                    </a>
+                  )}
+                </section>
+              )}
+
+            {/* EXPIRED / FAILED / REJECTED NOTICE */}
+            {latestPayment &&
+              (latestPayment.status === "expired" ||
+                latestPayment.status === "failed" ||
+                latestPayment.status === "rejected") && (
+                <div
+                  role="alert"
+                  className="panel-surface p-4 border-[#f5c2c7] bg-[#fdf0f1] flex items-start gap-3 text-xs text-[#9b2c2c]"
+                >
+                  <XCircle
+                    aria-hidden="true"
+                    className="w-4 h-4 shrink-0 mt-0.5"
+                  />
+                  <div className="space-y-0.5">
+                    <div className="font-semibold">
+                      {latestPayment.status === "expired"
+                        ? "Transaksi sebelumnya telah Kedaluwarsa."
+                        : latestPayment.status === "failed"
+                        ? "Transaksi sebelumnya Gagal diproses."
+                        : "Bukti pembayaran sebelumnya Ditolak."}
+                    </div>
+                    {latestPayment.verification_note && (
+                      <p>Alasan: {latestPayment.verification_note}</p>
+                    )}
+                    <p>
+                      Silakan pilih metode pembayaran di bawah ini untuk membuat
+                      transaksi baru.
+                    </p>
+                  </div>
                 </div>
+              )}
+
+            {/* CANCELLED BOOKING */}
+            {data.reservation.status === "cancelled" && (
+              <div className="panel-surface p-5 text-sm text-[var(--ink-secondary)]">
+                Reservasi ini telah dibatalkan sehingga tidak memerlukan
+                pembayaran.
               </div>
             )}
 
-            {/* Payment Method & Proof Upload Form */}
-            {canSubmitProof && (
-              <form
-                onSubmit={handleSubmitPayment}
-                className="no-print panel-surface overflow-hidden"
-              >
-                <div className="px-5 py-4 border-b border-[var(--border)] bg-[var(--surface-muted)]">
-                  <h3 className="text-sm font-bold text-[var(--slate)]">
-                    1. Pilih Metode Pembayaran
-                  </h3>
-                  <p className="text-xs text-[var(--ink-secondary)] mt-0.5">
-                    Lakukan pembayaran manual sesuai total tagihan, lalu unggah
-                    bukti pembayaran untuk diverifikasi petugas.
-                  </p>
+            {/* STATE 4: CHOOSE PAYMENT METHOD (ONLINE GATEWAY FIRST) */}
+            {canChoosePaymentMethod && (
+              <section className="no-print panel-surface overflow-hidden">
+                <div className="px-5 py-4 border-b border-[var(--border)] bg-[var(--surface-muted)] flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-bold text-[var(--slate)]">
+                      Pilih Metode Pembayaran Online
+                    </h3>
+                    <p className="text-xs text-[var(--ink-secondary)] mt-0.5">
+                      QRIS dan Virtual Account diterbitkan langsung oleh payment
+                      gateway resmi Midtrans dengan verifikasi otomatis.
+                    </p>
+                  </div>
+                  {switchingMethod && (
+                    <button
+                      type="button"
+                      onClick={() => setSwitchingMethod(false)}
+                      className="text-xs font-semibold text-[var(--teal)] hover:underline cursor-pointer"
+                    >
+                      Batal ganti metode
+                    </button>
+                  )}
                 </div>
 
                 <div className="p-5 sm:p-6 space-y-6">
-                  {/* Method Selector Cards */}
-                  <div className="grid sm:grid-cols-2 gap-3">
-                    <button
-                      type="button"
-                      onClick={() => setMethod("qris")}
-                      className={`text-left rounded-[6px] border p-4 transition-colors cursor-pointer ${
-                        method === "qris"
-                          ? "border-[var(--teal)] bg-[var(--soft-teal-tint)]/60"
-                          : "border-[var(--border-strong)] bg-white hover:bg-[var(--surface-muted)]"
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="inline-flex items-center gap-2 font-semibold text-sm text-[var(--slate)]">
-                          <QrCode
-                            aria-hidden="true"
-                            className="w-4 h-4 text-[var(--teal)]"
-                          />
-                          <span>QRIS</span>
-                        </div>
-                        <span
-                          className={`text-[11px] font-medium ${
-                            hasQris
-                              ? "text-[#175e5b]"
-                              : "text-[var(--ink-secondary)]"
-                          }`}
-                        >
-                          {hasQris ? "Tersedia" : "Belum diatur"}
-                        </span>
+                  {!data.gateway.configured ? (
+                    <div className="rounded-[6px] border border-[#f0d8a8] bg-[#fef6e7] p-4 space-y-2 text-xs text-[#8a580c]">
+                      <div className="font-bold text-sm">
+                        Payment Gateway Midtrans Belum Dikonfigurasi
                       </div>
-                      <p className="text-xs text-[var(--ink-secondary)] mt-1.5">
-                        Pindai gambar QRIS resmi Hotel Yeoyu menggunakan e-wallet
-                        atau mobile banking.
+                      <p className="leading-relaxed">
+                        Kunci API Midtrans (<code>MIDTRANS_SERVER_KEY</code>)
+                        belum diisi pada Environment Variables server Vercel.
+                        Demi keamanan, sistem tidak membuat QRIS atau nomor
+                        Virtual Account palsu.
                       </p>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => setMethod("bank_transfer")}
-                      className={`text-left rounded-[6px] border p-4 transition-colors cursor-pointer ${
-                        method === "bank_transfer"
-                          ? "border-[var(--teal)] bg-[var(--soft-teal-tint)]/60"
-                          : "border-[var(--border-strong)] bg-white hover:bg-[var(--surface-muted)]"
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="inline-flex items-center gap-2 font-semibold text-sm text-[var(--slate)]">
-                          <Building2
-                            aria-hidden="true"
-                            className="w-4 h-4 text-[var(--teal)]"
-                          />
-                          <span>Transfer Bank</span>
-                        </div>
-                        <span
-                          className={`text-[11px] font-medium ${
-                            bankAccounts.length > 0
-                              ? "text-[#175e5b]"
-                              : "text-[var(--ink-secondary)]"
-                          }`}
-                        >
-                          {bankAccounts.length > 0
-                            ? `${bankAccounts.length} rekening`
-                            : "Belum diatur"}
-                        </span>
-                      </div>
-                      <p className="text-xs text-[var(--ink-secondary)] mt-1.5">
-                        Transfer manual ke rekening bank resmi Hotel Yeoyu sesuai
-                        total tagihan.
+                      <p className="leading-relaxed">
+                        Setelah Admin mengisi <code>MIDTRANS_SERVER_KEY</code>{" "}
+                        di Vercel, QRIS dan Virtual Account BCA, BRI, BNI,
+                        Mandiri, Permata, serta CIMB Niaga akan langsung aktif
+                        secara otomatis di halaman ini.
                       </p>
-                    </button>
-                  </div>
-
-                  {/* Method Instructions Panel */}
-                  {method === "qris" ? (
-                    hasQris && data.qris ? (
-                      <div className="rounded-[6px] border border-[var(--border)] bg-[var(--surface-muted)] p-5 flex flex-col sm:flex-row items-center gap-6">
-                        <div className="bg-white p-3 rounded-[6px] border border-[var(--border-strong)] shrink-0">
-                          {/* eslint-disable-next-line @next/next/no-img-element */}
-                          <img
-                            src={data.qris.qris_image_url!}
-                            alt="QRIS resmi Hotel Yeoyu"
-                            className="w-56 h-56 object-contain"
-                          />
-                        </div>
-                        <div className="space-y-2.5 text-center sm:text-left">
-                          <div className="text-xs font-semibold uppercase tracking-[0.08em] text-[var(--teal)]">
-                            QRIS Resmi Hotel Yeoyu
-                          </div>
-                          {data.qris.qris_merchant_name && (
-                            <div className="text-base font-bold text-[var(--slate)]">
-                              {data.qris.qris_merchant_name}
-                            </div>
-                          )}
-                          <div className="rounded-[6px] bg-white border border-[var(--border)] px-3.5 py-2.5 inline-block">
-                            <div className="text-[11px] text-[var(--ink-secondary)]">
-                              Total yang harus dibayar
-                            </div>
-                            <div className="font-mono-code text-lg font-bold text-[var(--slate)]">
-                              {formatRupiah(data.reservation.total_price)}
-                            </div>
-                          </div>
-                          {data.qris.qris_notes && (
-                            <p className="text-xs text-[var(--ink-secondary)] leading-relaxed">
-                              {data.qris.qris_notes}
-                            </p>
-                          )}
-                          <p className="text-xs text-[var(--ink-secondary)]">
-                            Setelah pembayaran berhasil, simpan tangkapan layar
-                            bukti transaksi lalu unggah pada formulir di bawah.
-                          </p>
-                        </div>
-                      </div>
-                    ) : (
-                      <div className="rounded-[6px] border border-[#f0d8a8] bg-[#fef6e7] px-4 py-3.5 text-xs text-[#8a580c]">
-                        Gambar QRIS hotel belum dikonfigurasi oleh Admin.
-                        Silakan pilih metode <strong>Transfer Bank</strong> atau
-                        hubungi Front Desk Hotel Yeoyu.
-                      </div>
-                    )
-                  ) : bankAccounts.length > 0 ? (
-                    <div className="space-y-3">
-                      <div className="text-xs font-semibold text-[var(--slate)]">
-                        Pilih Rekening Tujuan Transfer Bank
-                      </div>
-                      <div className="grid sm:grid-cols-2 gap-3">
-                        {bankAccounts.map((acc) => {
-                          const active = String(acc.id) === selectedBankId;
-                          return (
-                            <div
-                              key={acc.id}
-                              onClick={() => setSelectedBankId(String(acc.id))}
-                              className={`rounded-[6px] border p-4 space-y-2 transition-colors cursor-pointer ${
-                                active
-                                  ? "border-[var(--teal)] bg-[var(--soft-teal-tint)]/50"
-                                  : "border-[var(--border-strong)] bg-white hover:bg-[var(--surface-muted)]"
-                              }`}
-                            >
-                              <div className="flex items-center justify-between gap-2">
-                                <span className="text-sm font-bold text-[var(--slate)]">
-                                  {acc.bank_name}
-                                </span>
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    handleCopyAccount(acc);
-                                  }}
-                                  className="inline-flex items-center gap-1 rounded-[4px] border border-[var(--border-strong)] bg-white px-2 py-0.5 text-[11px] font-medium text-[var(--slate)] hover:bg-[var(--bg-canvas)] cursor-pointer"
-                                >
-                                  {copiedId === acc.id ? (
-                                    <>
-                                      <Check
-                                        aria-hidden="true"
-                                        className="w-3 h-3 text-[var(--teal)]"
-                                      />
-                                      <span>Tersalin</span>
-                                    </>
-                                  ) : (
-                                    <>
-                                      <Copy
-                                        aria-hidden="true"
-                                        className="w-3 h-3"
-                                      />
-                                      <span>Salin</span>
-                                    </>
-                                  )}
-                                </button>
-                              </div>
-                              <div className="font-mono-code text-base font-bold text-[var(--slate)]">
-                                {acc.account_number}
-                              </div>
-                              <div className="text-xs text-[var(--ink-secondary)]">
-                                a.n.{" "}
-                                <span className="font-medium text-[var(--ink-primary)]">
-                                  {acc.account_holder}
-                                </span>
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                      {selectedBank && (
-                        <div className="rounded-[6px] bg-[var(--surface-muted)] border border-[var(--border)] px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs">
-                          <span className="text-[var(--ink-secondary)]">
-                            Transfer ke <strong>{selectedBank.bank_name}</strong>{" "}
-                            (<span className="font-mono-code">{selectedBank.account_number}</span>{" "}
-                            a.n. {selectedBank.account_holder}) sejumlah:
-                          </span>
-                          <span className="font-mono-code text-sm font-bold text-[var(--slate)]">
-                            {formatRupiah(data.reservation.total_price)}
-                          </span>
-                        </div>
-                      )}
                     </div>
                   ) : (
-                    <div className="rounded-[6px] border border-[#f0d8a8] bg-[#fef6e7] px-4 py-3.5 text-xs text-[#8a580c]">
-                      Rekening bank tujuan belum dikonfigurasi oleh Admin.
-                      Silakan pilih metode <strong>QRIS</strong> atau hubungi
-                      Front Desk Hotel Yeoyu.
-                    </div>
-                  )}
-
-                  {/* Step 2: Upload Proof */}
-                  <div className="pt-4 border-t border-[var(--border)] space-y-4">
-                    <h3 className="text-sm font-bold text-[var(--slate)]">
-                      2. Unggah Bukti Pembayaran
-                    </h3>
-
-                    <div className="grid sm:grid-cols-2 gap-4">
-                      <div className="space-y-1.5">
-                        <label
-                          htmlFor="pay-payer-name"
-                          className="block text-xs font-semibold text-[var(--slate)]"
+                    <>
+                      {/* Primary Category Selector: QRIS vs Transfer Bank VA */}
+                      <div className="grid sm:grid-cols-2 gap-3">
+                        <button
+                          type="button"
+                          onClick={() => setSelectedGatewayTab("qris")}
+                          className={`text-left rounded-[6px] border p-4 transition-colors cursor-pointer ${
+                            selectedGatewayTab === "qris"
+                              ? "border-[var(--teal)] bg-[var(--soft-teal-tint)]/60"
+                              : "border-[var(--border-strong)] bg-white hover:bg-[var(--surface-muted)]"
+                          }`}
                         >
-                          Nama Pengirim / Pemilik Akun
-                        </label>
-                        <input
-                          id="pay-payer-name"
-                          type="text"
-                          value={payerName}
-                          onChange={(e) => setPayerName(e.target.value)}
-                          placeholder="Nama di rekening / e-wallet pengirim"
-                          className="field-input"
-                        />
+                          <div className="inline-flex items-center gap-2 font-semibold text-sm text-[var(--slate)]">
+                            <QrCode
+                              aria-hidden="true"
+                              className="w-4 h-4 text-[var(--teal)]"
+                            />
+                            <span>QRIS (Otomatis)</span>
+                          </div>
+                          <p className="text-xs text-[var(--ink-secondary)] mt-1.5">
+                            Scan QR Code resmi dengan nominal tepat dari semua
+                            e-wallet &amp; m-Banking Indonesia.
+                          </p>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => setSelectedGatewayTab("bank_transfer")}
+                          className={`text-left rounded-[6px] border p-4 transition-colors cursor-pointer ${
+                            selectedGatewayTab === "bank_transfer"
+                              ? "border-[var(--teal)] bg-[var(--soft-teal-tint)]/60"
+                              : "border-[var(--border-strong)] bg-white hover:bg-[var(--surface-muted)]"
+                          }`}
+                        >
+                          <div className="inline-flex items-center gap-2 font-semibold text-sm text-[var(--slate)]">
+                            <Building2
+                              aria-hidden="true"
+                              className="w-4 h-4 text-[var(--teal)]"
+                            />
+                            <span>Transfer Bank (Virtual Account)</span>
+                          </div>
+                          <p className="text-xs text-[var(--ink-secondary)] mt-1.5">
+                            Pilih BCA, BRI, BNI, Mandiri, Permata, atau CIMB
+                            Niaga dengan konfirmasi otomatis.
+                          </p>
+                        </button>
                       </div>
 
-                      <div className="space-y-1.5">
-                        <label
-                          htmlFor="pay-notes"
-                          className="block text-xs font-semibold text-[var(--slate)]"
-                        >
-                          Catatan Tambahan (opsional)
-                        </label>
-                        <input
-                          id="pay-notes"
-                          type="text"
-                          value={notes}
-                          onChange={(e) => setNotes(e.target.value)}
-                          placeholder="Misal: Transfer via BCA Mobile jam 10:15"
-                          className="field-input"
-                        />
-                      </div>
-                    </div>
+                      {selectedGatewayTab === "qris" ? (
+                        <div className="rounded-[6px] border border-[var(--border)] bg-[var(--surface-muted)] p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                          <div className="space-y-1">
+                            <div className="text-sm font-bold text-[var(--slate)]">
+                              Bayar via QRIS —{" "}
+                              <span className="font-mono-code">
+                                {formatRupiah(data.reservation.total_price)}
+                              </span>
+                            </div>
+                            <p className="text-xs text-[var(--ink-secondary)]">
+                              Kode QR berlaku 30 menit dan otomatis terverifikasi
+                              setelah Anda menyelesaikan pemindaian.
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={creatingCharge}
+                            onClick={() => handleCreateGatewayPayment("qris")}
+                            className="btn-primary shrink-0"
+                          >
+                            <QrCode aria-hidden="true" className="w-4 h-4" />
+                            <span>
+                              {creatingCharge
+                                ? "Membuat QRIS..."
+                                : "Tampilkan QRIS"}
+                            </span>
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="space-y-4">
+                          <div className="text-xs font-semibold text-[var(--slate)]">
+                            Pilih Bank Virtual Account
+                          </div>
+                          <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                            {bankChannels.map((ch) => {
+                              const active = selectedBankChannel === ch.id;
+                              return (
+                                <button
+                                  key={ch.id}
+                                  type="button"
+                                  onClick={() => setSelectedBankChannel(ch.id)}
+                                  className={`text-left rounded-[6px] border p-3.5 transition-colors cursor-pointer ${
+                                    active
+                                      ? "border-[var(--teal)] bg-[var(--soft-teal-tint)]/60"
+                                      : "border-[var(--border-strong)] bg-white hover:bg-[var(--surface-muted)]"
+                                  }`}
+                                >
+                                  <div className="text-sm font-bold text-[var(--slate)]">
+                                    {ch.shortLabel}
+                                  </div>
+                                  <div className="text-[11px] text-[var(--ink-secondary)] mt-0.5">
+                                    {ch.id === "mandiri"
+                                      ? "Bill Payment"
+                                      : "Virtual Account"}
+                                  </div>
+                                </button>
+                              );
+                            })}
+                          </div>
 
-                    <div className="space-y-2">
-                      <label
-                        htmlFor="pay-proof-file"
-                        className="block text-xs font-semibold text-[var(--slate)]"
-                      >
-                        File Bukti Pembayaran (JPG, PNG, WebP, atau PDF · maks. 4
-                        MB)
-                      </label>
-                      <input
-                        id="pay-proof-file"
-                        type="file"
-                        required
-                        accept="image/png,image/jpeg,image/webp,application/pdf"
-                        onChange={handleFileChange}
-                        className="field-input file:mr-3 file:rounded-[4px] file:border-0 file:bg-[var(--soft-teal-tint)] file:px-3 file:py-1 file:text-xs file:font-semibold file:text-[#175e5b] hover:file:bg-[#d7eeec] cursor-pointer"
-                      />
-                      {proofPreview && (
-                        <div className="rounded-[6px] border border-[var(--border)] bg-[var(--surface-muted)] p-3 flex items-center gap-3">
-                          {/* eslint-disable-next-line @next/next/no-img-element */}
-                          <img
-                            src={proofPreview}
-                            alt="Pratinjau bukti pembayaran"
-                            className="w-20 h-20 object-cover rounded-[4px] border border-[var(--border-strong)]"
-                          />
-                          <div className="text-xs space-y-0.5 min-w-0">
-                            <div className="font-semibold text-[var(--slate)] truncate">
-                              {proofFile?.name}
+                          <div className="rounded-[6px] border border-[var(--border)] bg-[var(--surface-muted)] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                            <div className="text-xs text-[var(--ink-secondary)] space-y-0.5">
+                              <div className="font-semibold text-[var(--slate)]">
+                                {GATEWAY_CHANNEL_LABELS[selectedBankChannel]} —{" "}
+                                <span className="font-mono-code">
+                                  {formatRupiah(data.reservation.total_price)}
+                                </span>
+                              </div>
+                              <div>
+                                Nomor VA resmi akan dibuat oleh Midtrans dan
+                                berlaku 24 jam.
+                              </div>
                             </div>
-                            <div className="text-[var(--ink-secondary)]">
-                              Siap diunggah ke penyimpanan permanen
-                            </div>
+                            <button
+                              type="button"
+                              disabled={creatingCharge}
+                              onClick={() =>
+                                handleCreateGatewayPayment(selectedBankChannel)
+                              }
+                              className="btn-primary shrink-0"
+                            >
+                              <span>
+                                {creatingCharge
+                                  ? "Membuat VA..."
+                                  : "Buat Nomor Virtual Account"}
+                              </span>
+                            </button>
                           </div>
                         </div>
                       )}
-                    </div>
+                    </>
+                  )}
 
-                    <div className="flex justify-end pt-2">
+                  {/* Optional Manual Payment Fallback (if Admin configured manual QRIS/Bank) */}
+                  {hasManualOption && (
+                    <div className="pt-4 border-t border-[var(--border)] space-y-4">
                       <button
-                        type="submit"
-                        disabled={
-                          submitting ||
-                          (method === "qris" && !hasQris) ||
-                          (method === "bank_transfer" &&
-                            bankAccounts.length === 0)
-                        }
-                        className="btn-primary"
+                        type="button"
+                        onClick={() => setShowManualFallback((prev) => !prev)}
+                        className="text-xs font-semibold text-[var(--teal)] hover:underline cursor-pointer"
                       >
-                        <Upload aria-hidden="true" className="w-4 h-4" />
-                        <span>
-                          {submitting
-                            ? "Mengunggah & Mengirim..."
-                            : "Kirim Bukti Pembayaran"}
-                        </span>
+                        {showManualFallback
+                          ? "Sembunyikan opsi unggah bukti manual"
+                          : "Ingin mengunggah bukti transfer manual yang diverifikasi petugas? →"}
                       </button>
+
+                      {showManualFallback && (
+                        <form
+                          onSubmit={handleSubmitManualProof}
+                          className="rounded-[6px] border border-[var(--border)] bg-[var(--surface-muted)] p-5 space-y-4"
+                        >
+                          <div className="grid sm:grid-cols-2 gap-3">
+                            {data.qris?.qris_image_url && (
+                              <label className="flex items-center gap-2 text-xs font-semibold text-[var(--slate)] cursor-pointer">
+                                <input
+                                  type="radio"
+                                  name="manualMethod"
+                                  checked={manualMethod === "qris"}
+                                  onChange={() => setManualMethod("qris")}
+                                  className="accent-[var(--teal)]"
+                                />
+                                <span>QRIS Hotel (Manual)</span>
+                              </label>
+                            )}
+                            {data.bankAccounts.length > 0 && (
+                              <label className="flex items-center gap-2 text-xs font-semibold text-[var(--slate)] cursor-pointer">
+                                <input
+                                  type="radio"
+                                  name="manualMethod"
+                                  checked={manualMethod === "bank_transfer"}
+                                  onChange={() =>
+                                    setManualMethod("bank_transfer")
+                                  }
+                                  className="accent-[var(--teal)]"
+                                />
+                                <span>Rekening Bank Hotel (Manual)</span>
+                              </label>
+                            )}
+                          </div>
+
+                          {manualMethod === "qris" &&
+                            data.qris?.qris_image_url && (
+                              <div className="flex items-center gap-4 bg-white p-3 rounded-[6px] border border-[var(--border)]">
+                                {/* eslint-disable-next-line @next/next/no-img-element */}
+                                <img
+                                  src={data.qris.qris_image_url}
+                                  alt="QRIS Manual Hotel Yeoyu"
+                                  className="w-32 h-32 object-contain"
+                                />
+                                <div className="text-xs space-y-1">
+                                  <div className="font-bold text-[var(--slate)]">
+                                    {data.qris.qris_merchant_name ||
+                                      "Hotel Yeoyu"}
+                                  </div>
+                                  <div className="font-mono-code font-bold text-[var(--teal)]">
+                                    {formatRupiah(data.reservation.total_price)}
+                                  </div>
+                                </div>
+                              </div>
+                            )}
+
+                          {manualMethod === "bank_transfer" &&
+                            data.bankAccounts.length > 0 && (
+                              <select
+                                value={selectedManualBankId}
+                                onChange={(e) =>
+                                  setSelectedManualBankId(e.target.value)
+                                }
+                                className="field-input bg-white"
+                              >
+                                {data.bankAccounts.map((acc) => (
+                                  <option key={acc.id} value={acc.id}>
+                                    {acc.bank_name} — {acc.account_number} (a.n.{" "}
+                                    {acc.account_holder})
+                                  </option>
+                                ))}
+                              </select>
+                            )}
+
+                          <div className="grid sm:grid-cols-2 gap-3">
+                            <input
+                              type="text"
+                              value={payerName}
+                              onChange={(e) => setPayerName(e.target.value)}
+                              placeholder="Nama pengirim"
+                              className="field-input bg-white"
+                            />
+                            <input
+                              type="text"
+                              value={notes}
+                              onChange={(e) => setNotes(e.target.value)}
+                              placeholder="Catatan (opsional)"
+                              className="field-input bg-white"
+                            />
+                          </div>
+
+                          <div className="space-y-2">
+                            <input
+                              type="file"
+                              required
+                              accept="image/png,image/jpeg,image/webp,application/pdf"
+                              onChange={handleManualFileChange}
+                              className="field-input bg-white file:mr-3 file:rounded-[4px] file:border-0 file:bg-[var(--soft-teal-tint)] file:px-3 file:py-1 file:text-xs file:font-semibold file:text-[#175e5b] cursor-pointer"
+                            />
+                            {proofPreview && (
+                              <div className="flex items-center gap-3">
+                                {/* eslint-disable-next-line @next/next/no-img-element */}
+                                <img
+                                  src={proofPreview}
+                                  alt="Pratinjau bukti"
+                                  className="w-16 h-16 rounded object-cover border border-[var(--border)]"
+                                />
+                                <span className="text-xs text-[var(--ink-secondary)]">
+                                  {proofFile?.name}
+                                </span>
+                              </div>
+                            )}
+                            {proofFile &&
+                              proofFile.type === "application/pdf" && (
+                                <div className="inline-flex items-center gap-1.5 text-xs text-[var(--slate)]">
+                                  <FileText
+                                    aria-hidden="true"
+                                    className="w-3.5 h-3.5 text-[var(--teal)]"
+                                  />
+                                  <span>{proofFile.name}</span>
+                                </div>
+                              )}
+                          </div>
+
+                          <div className="flex justify-end">
+                            <button
+                              type="submit"
+                              disabled={submittingManual}
+                              className="btn-primary text-xs"
+                            >
+                              <Upload aria-hidden="true" className="w-3.5 h-3.5" />
+                              <span>
+                                {submittingManual
+                                  ? "Mengunggah..."
+                                  : "Kirim Bukti Manual"}
+                              </span>
+                            </button>
+                          </div>
+                        </form>
+                      )}
                     </div>
-                  </div>
+                  )}
                 </div>
-              </form>
+              </section>
             )}
           </div>
         )}

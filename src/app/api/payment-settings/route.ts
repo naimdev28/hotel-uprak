@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { del } from "@vercel/blob";
 import { getSession } from "@/lib/auth";
 import { getPool, query } from "@/lib/db";
+import { getMidtransConfig } from "@/lib/midtrans";
 import type { BankAccountRecord, PaymentSettingsRecord } from "@/lib/types";
 
 export async function GET(request: Request) {
@@ -37,7 +38,18 @@ export async function GET(request: Request) {
            ORDER BY is_active DESC, id ASC`
     );
 
-    return NextResponse.json({ qris, bankAccounts });
+    const midtrans = getMidtransConfig();
+
+    return NextResponse.json({
+      qris,
+      bankAccounts,
+      gateway: {
+        provider: "midtrans",
+        configured: midtrans.configured,
+        mode: midtrans.mode,
+        merchantName: midtrans.merchantName,
+      },
+    });
   } catch (err: unknown) {
     console.error("GET /api/payment-settings error:", err);
     return NextResponse.json(

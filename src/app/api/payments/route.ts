@@ -25,8 +25,11 @@ export async function GET(request: Request) {
     const params: (string | number | boolean | null)[] = [];
 
     if (
+      statusFilter === "pending_payment" ||
       statusFilter === "pending_verification" ||
       statusFilter === "paid" ||
+      statusFilter === "expired" ||
+      statusFilter === "failed" ||
       statusFilter === "rejected"
     ) {
       whereClauses.push("p.status = ?");
@@ -66,6 +69,17 @@ export async function GET(request: Request) {
            p.proof_pathname,
            p.proof_content_type,
            p.status,
+           p.gateway_provider,
+           p.gateway_order_id,
+           p.gateway_transaction_id,
+           p.gateway_bank,
+           p.va_number,
+           p.biller_code,
+           p.qr_code_url,
+           p.qr_string,
+           p.expires_at,
+           p.paid_at,
+           p.gateway_raw_status,
            p.notes,
            p.verification_note,
            p.verified_by,
@@ -78,14 +92,21 @@ export async function GET(request: Request) {
          LEFT JOIN users u ON u.id = p.verified_by
          ${whereSql}
          ORDER BY
-           CASE WHEN p.status = 'pending_verification' THEN 0 ELSE 1 END,
+           CASE
+             WHEN p.status = 'pending_verification' THEN 0
+             WHEN p.status = 'pending_payment' THEN 1
+             ELSE 2
+           END,
            p.created_at DESC,
            p.id DESC`,
         params
       ),
       query<{
+        pending_payment_count: number;
         pending_count: number;
         paid_count: number;
+        expired_count: number;
+        failed_count: number;
         rejected_count: number;
         total_paid_amount: number;
         total_pending_amount: number;
@@ -93,11 +114,14 @@ export async function GET(request: Request) {
         bank_paid_amount: number;
       }>(
         `SELECT
-           COALESCE(SUM(CASE WHEN status = 'pending_verification' THEN 1 ELSE 0 END), 0) AS pending_count,
+           COALESCE(SUM(CASE WHEN status = 'pending_payment' THEN 1 ELSE 0 END), 0) AS pending_payment_count,
+           COALESCE(SUM(CASE WHEN status IN ('pending_payment', 'pending_verification') THEN 1 ELSE 0 END), 0) AS pending_count,
            COALESCE(SUM(CASE WHEN status = 'paid' THEN 1 ELSE 0 END), 0) AS paid_count,
+           COALESCE(SUM(CASE WHEN status = 'expired' THEN 1 ELSE 0 END), 0) AS expired_count,
+           COALESCE(SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END), 0) AS failed_count,
            COALESCE(SUM(CASE WHEN status = 'rejected' THEN 1 ELSE 0 END), 0) AS rejected_count,
            COALESCE(SUM(CASE WHEN status = 'paid' THEN amount ELSE 0 END), 0) AS total_paid_amount,
-           COALESCE(SUM(CASE WHEN status = 'pending_verification' THEN amount ELSE 0 END), 0) AS total_pending_amount,
+           COALESCE(SUM(CASE WHEN status IN ('pending_payment', 'pending_verification') THEN amount ELSE 0 END), 0) AS total_pending_amount,
            COALESCE(SUM(CASE WHEN status = 'paid' AND payment_method = 'qris' THEN amount ELSE 0 END), 0) AS qris_paid_amount,
            COALESCE(SUM(CASE WHEN status = 'paid' AND payment_method = 'bank_transfer' THEN amount ELSE 0 END), 0) AS bank_paid_amount
          FROM payments`
@@ -107,8 +131,11 @@ export async function GET(request: Request) {
     return NextResponse.json({
       payments,
       summary: summaryRows[0] || {
+        pending_payment_count: 0,
         pending_count: 0,
         paid_count: 0,
+        expired_count: 0,
+        failed_count: 0,
         rejected_count: 0,
         total_paid_amount: 0,
         total_pending_amount: 0,

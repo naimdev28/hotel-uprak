@@ -9,14 +9,30 @@ export type ReservationStatus =
   | "cancelled";
 
 export type PaymentMethod = "qris" | "bank_transfer";
+export type GatewayChannel =
+  | "qris"
+  | "bca"
+  | "bri"
+  | "bni"
+  | "mandiri"
+  | "permata"
+  | "cimb";
+
 export type PaymentStatus =
   | "unpaid"
+  | "pending_payment"
   | "pending_verification"
   | "paid"
+  | "expired"
+  | "failed"
   | "rejected";
+
 export type PaymentRecordStatus =
+  | "pending_payment"
   | "pending_verification"
   | "paid"
+  | "expired"
+  | "failed"
   | "rejected";
 
 export interface SessionUser {
@@ -117,10 +133,21 @@ export interface PaymentRecord {
   account_holder_snapshot: string | null;
   amount: number;
   payer_name: string | null;
-  proof_url: string;
+  proof_url: string | null;
   proof_pathname: string | null;
   proof_content_type: string | null;
   status: PaymentRecordStatus;
+  gateway_provider?: string | null;
+  gateway_order_id?: string | null;
+  gateway_transaction_id?: string | null;
+  gateway_bank?: GatewayChannel | string | null;
+  va_number?: string | null;
+  biller_code?: string | null;
+  qr_code_url?: string | null;
+  qr_string?: string | null;
+  expires_at?: string | null;
+  paid_at?: string | null;
+  gateway_raw_status?: string | null;
   notes: string | null;
   verification_note: string | null;
   verified_by: number | null;

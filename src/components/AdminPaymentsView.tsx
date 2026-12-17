@@ -5,14 +5,17 @@ import {
   AlertCircle,
   Banknote,
   Building2,
+  Check,
   CheckCircle2,
   Clock,
+  Copy,
   CreditCard,
   Eye,
   Pencil,
   Plus,
   QrCode,
   Search,
+  ShieldCheck,
   Trash2,
   Upload,
   X,
@@ -26,7 +29,11 @@ import {
 } from "./StatusBadge";
 import { TablePagination } from "./RoomVisuals";
 import { PaymentProofDrawer } from "./PaymentProofDrawer";
-import { formatDateTimeId, formatRupiah } from "@/lib/format";
+import {
+  formatDateTimeId,
+  formatRupiah,
+  GATEWAY_CHANNEL_LABELS,
+} from "@/lib/format";
 import type {
   BankAccountRecord,
   PaymentRecord,
@@ -37,13 +44,23 @@ import type {
 const PAGE_SIZE = 10;
 
 interface PaymentSummary {
+  pending_payment_count?: number;
   pending_count: number;
   paid_count: number;
+  expired_count?: number;
+  failed_count?: number;
   rejected_count: number;
   total_paid_amount: number;
   total_pending_amount: number;
   qris_paid_amount: number;
   bank_paid_amount: number;
+}
+
+interface GatewayStatusInfo {
+  provider: string;
+  configured: boolean;
+  mode: "production" | "sandbox";
+  merchantName: string;
 }
 
 export function AdminPaymentsView({ user }: { user: SessionUser }) {
@@ -62,6 +79,10 @@ export function AdminPaymentsView({ user }: { user: SessionUser }) {
   });
   const [qris, setQris] = useState<PaymentSettingsRecord | null>(null);
   const [bankAccounts, setBankAccounts] = useState<BankAccountRecord[]>([]);
+  const [gatewayInfo, setGatewayInfo] = useState<GatewayStatusInfo | null>(
+    null
+  );
+  const [copiedWebhook, setCopiedWebhook] = useState(false);
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -130,6 +151,7 @@ export function AdminPaymentsView({ user }: { user: SessionUser }) {
       setQrisPathname(loadedQris?.qris_pathname || null);
       setQrisActive(Boolean(loadedQris?.is_qris_active));
       setBankAccounts(setData.bankAccounts || []);
+      setGatewayInfo(setData.gateway || null);
     } catch (err: unknown) {
       setError(
         err instanceof Error ? err.message : "Gagal memuat manajemen pembayaran."
@@ -164,6 +186,8 @@ export function AdminPaymentsView({ user }: { user: SessionUser }) {
         p.booking_code.toLowerCase().includes(q) ||
         p.guest_name.toLowerCase().includes(q) ||
         p.room_number.toLowerCase().includes(q) ||
+        (p.gateway_transaction_id || "").toLowerCase().includes(q) ||
+        (p.gateway_order_id || "").toLowerCase().includes(q) ||
         (p.payer_name || "").toLowerCase().includes(q);
       return matchStatus && matchMethod && matchQuery;
     });
@@ -592,10 +616,16 @@ export function AdminPaymentsView({ user }: { user: SessionUser }) {
                     {[
                       { key: "all", label: "Semua" },
                       {
+                        key: "pending_payment",
+                        label: "Menunggu Pembayaran",
+                      },
+                      {
                         key: "pending_verification",
                         label: "Menunggu Verifikasi",
                       },
-                      { key: "paid", label: "Lunas" },
+                      { key: "paid", label: "Berhasil" },
+                      { key: "expired", label: "Kedaluwarsa" },
+                      { key: "failed", label: "Gagal" },
                       { key: "rejected", label: "Ditolak" },
                     ].map((f) => {
                       const active = statusFilter === f.key;
@@ -624,22 +654,22 @@ export function AdminPaymentsView({ user }: { user: SessionUser }) {
                   <thead>
                     <tr className="border-b border-[var(--border)] bg-[var(--surface-muted)] text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--ink-secondary)]">
                       <th scope="col" className="py-3 px-4">
-                        Booking &amp; Tamu
+                        Pemesan &amp; Booking
                       </th>
                       <th scope="col" className="py-3 px-4">
                         Kamar
                       </th>
                       <th scope="col" className="py-3 px-4">
+                        ID Transaksi
+                      </th>
+                      <th scope="col" className="py-3 px-4">
                         Metode
                       </th>
                       <th scope="col" className="py-3 px-4 text-right">
-                        Nominal
+                        Total
                       </th>
                       <th scope="col" className="py-3 px-4">
                         Status
-                      </th>
-                      <th scope="col" className="py-3 px-4">
-                        Verifikator
                       </th>
                       <th scope="col" className="py-3 px-4 text-right">
                         Aksi
@@ -660,7 +690,7 @@ export function AdminPaymentsView({ user }: { user: SessionUser }) {
                           className="py-12 px-4 text-center text-sm text-[var(--ink-secondary)]"
                         >
                           {payments.length === 0
-                            ? "Belum ada pembayaran yang dikirim oleh tamu. Atur QRIS & Rekening Bank terlebih dahulu pada tab Pengaturan."
+                            ? "Belum ada transaksi pembayaran yang masuk."
                             : "Tidak ada data pembayaran yang cocok dengan filter."}
                         </td>
                       </tr>
@@ -678,7 +708,7 @@ export function AdminPaymentsView({ user }: { user: SessionUser }) {
                               {p.guest_name}
                             </div>
                             <div className="text-[11px] text-[var(--ink-secondary)]">
-                              {formatDateTimeId(p.created_at)}
+                              {formatDateTimeId(p.paid_at || p.created_at)}
                             </div>
                           </td>
                           <td className="py-3.5 px-4 whitespace-nowrap">
@@ -690,36 +720,39 @@ export function AdminPaymentsView({ user }: { user: SessionUser }) {
                             </div>
                           </td>
                           <td className="py-3.5 px-4">
+                            <div className="font-mono-code text-xs text-[var(--slate)] max-w-[180px] truncate" title={p.gateway_transaction_id || p.gateway_order_id || `PAY-${p.id}`}>
+                              {p.gateway_transaction_id ||
+                                p.gateway_order_id ||
+                                `PAY-${p.id}`}
+                            </div>
+                            <div className="text-[11px] text-[var(--ink-secondary)]">
+                              {p.gateway_provider === "midtrans"
+                                ? "Midtrans"
+                                : "Manual"}
+                            </div>
+                          </td>
+                          <td className="py-3.5 px-4">
                             <PaymentMethodBadge method={p.payment_method} />
-                            {p.payment_method === "bank_transfer" &&
-                              p.bank_name_snapshot && (
-                                <div className="text-[11px] text-[var(--ink-secondary)] mt-1">
-                                  {p.bank_name_snapshot} ·{" "}
-                                  <span className="font-mono-code">
-                                    {p.account_number_snapshot}
-                                  </span>
-                                </div>
-                              )}
+                            {p.gateway_bank && p.gateway_bank !== "qris" ? (
+                              <div className="text-[11px] text-[var(--ink-secondary)] mt-1">
+                                {GATEWAY_CHANNEL_LABELS[p.gateway_bank] ||
+                                  p.bank_name_snapshot}
+                              </div>
+                            ) : p.payment_method === "bank_transfer" &&
+                              p.bank_name_snapshot ? (
+                              <div className="text-[11px] text-[var(--ink-secondary)] mt-1">
+                                {p.bank_name_snapshot} ·{" "}
+                                <span className="font-mono-code">
+                                  {p.account_number_snapshot}
+                                </span>
+                              </div>
+                            ) : null}
                           </td>
                           <td className="py-3.5 px-4 text-right font-mono-code text-xs font-semibold text-[var(--slate)] whitespace-nowrap">
                             {formatRupiah(p.amount)}
                           </td>
                           <td className="py-3.5 px-4 whitespace-nowrap">
                             <PaymentStatusBadge status={p.status} />
-                          </td>
-                          <td className="py-3.5 px-4 text-xs text-[var(--ink-secondary)]">
-                            {p.verified_by_name ? (
-                              <div>
-                                <div className="font-medium text-[var(--slate)]">
-                                  {p.verified_by_name}
-                                </div>
-                                <div className="text-[11px]">
-                                  {formatDateTimeId(p.verified_at)}
-                                </div>
-                              </div>
-                            ) : (
-                              "-"
-                            )}
                           </td>
                           <td className="py-3.5 px-4 text-right whitespace-nowrap">
                             <button
@@ -731,7 +764,11 @@ export function AdminPaymentsView({ user }: { user: SessionUser }) {
                                 aria-hidden="true"
                                 className="w-3.5 h-3.5 text-[var(--teal)]"
                               />
-                              <span>Periksa Bukti</span>
+                              <span>
+                                {p.gateway_provider === "midtrans"
+                                  ? "Detail & Sinkron"
+                                  : "Periksa Bukti"}
+                              </span>
                             </button>
                           </td>
                         </tr>
@@ -751,9 +788,88 @@ export function AdminPaymentsView({ user }: { user: SessionUser }) {
             </div>
           )}
 
-          {/* TAB 2: QRIS & BANK ACCOUNT SETTINGS */}
+          {/* TAB 2: PAYMENT GATEWAY + MANUAL QRIS & BANK ACCOUNT SETTINGS */}
           {activeTab === "settings" && (
-            <div className="p-5 sm:p-6 grid lg:grid-cols-12 gap-8 items-start">
+            <div className="p-5 sm:p-6 space-y-8">
+              {/* Midtrans Gateway Status Card */}
+              <div className="rounded-[6px] border border-[var(--border-strong)] bg-[var(--surface-muted)] p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                <div className="space-y-1.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <ShieldCheck
+                      aria-hidden="true"
+                      className="w-4 h-4 text-[var(--teal)]"
+                    />
+                    <span className="text-sm font-bold text-[var(--slate)]">
+                      Payment Gateway Online — Midtrans Core API
+                    </span>
+                    <span
+                      className={`inline-flex items-center rounded-[4px] border px-2 py-0.5 text-[11px] font-semibold ${
+                        gatewayInfo?.configured
+                          ? "bg-[#eaf5f4] text-[#175e5b] border-[#b9deda]"
+                          : "bg-[#fef6e7] text-[#8a580c] border-[#f0d8a8]"
+                      }`}
+                    >
+                      {gatewayInfo?.configured
+                        ? `Aktif (${gatewayInfo.mode === "production" ? "Production" : "Sandbox"})`
+                        : "Belum Dikonfigurasi"}
+                    </span>
+                  </div>
+                  <p className="text-xs text-[var(--ink-secondary)] max-w-2xl leading-relaxed">
+                    Mendukung <strong>QRIS otomatis</strong> dan{" "}
+                    <strong>
+                      Virtual Account BCA, BRI, BNI, Mandiri, Permata, &amp;
+                      CIMB Niaga
+                    </strong>
+                    . Kunci rahasia (<code>MIDTRANS_SERVER_KEY</code>) disimpan
+                    hanya di Environment Variables server Vercel (tidak pernah
+                    dikirim ke browser).
+                  </p>
+                </div>
+
+                <div className="space-y-1.5 shrink-0">
+                  <div className="text-[11px] font-semibold text-[var(--slate)]">
+                    URL Webhook Midtrans (Payment Notification URL)
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <code className="rounded-[4px] border border-[var(--border)] bg-white px-2.5 py-1.5 text-[11px] font-mono-code text-[var(--slate)]">
+                      {typeof window !== "undefined"
+                        ? `${window.location.origin}/api/payments/midtrans/webhook`
+                        : "https://hotel-uprak.vercel.app/api/payments/midtrans/webhook"}
+                    </code>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const url = `${window.location.origin}/api/payments/midtrans/webhook`;
+                        try {
+                          await navigator.clipboard.writeText(url);
+                          setCopiedWebhook(true);
+                          setTimeout(() => setCopiedWebhook(false), 2000);
+                        } catch {
+                          // ignore
+                        }
+                      }}
+                      className="btn-secondary text-xs py-1.5 px-2.5"
+                    >
+                      {copiedWebhook ? (
+                        <>
+                          <Check
+                            aria-hidden="true"
+                            className="w-3.5 h-3.5 text-[var(--teal)]"
+                          />
+                          <span>Tersalin</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy aria-hidden="true" className="w-3.5 h-3.5" />
+                          <span>Salin</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid lg:grid-cols-12 gap-8 items-start">
               {/* Left: QRIS Settings */}
               <form
                 onSubmit={handleSaveQris}
@@ -1147,6 +1263,7 @@ export function AdminPaymentsView({ user }: { user: SessionUser }) {
                     ))}
                   </div>
                 )}
+              </div>
               </div>
             </div>
           )}

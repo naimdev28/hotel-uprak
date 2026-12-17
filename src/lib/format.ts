@@ -66,7 +66,20 @@ export const PAYMENT_METHOD_LABELS: Record<PaymentMethod, string> = {
 
 export const PAYMENT_STATUS_LABELS: Record<PaymentStatus, string> = {
   unpaid: "Belum Dibayar",
+  pending_payment: "Menunggu Pembayaran",
   pending_verification: "Menunggu Verifikasi",
-  paid: "Lunas",
+  paid: "Berhasil",
+  expired: "Kedaluwarsa",
+  failed: "Gagal",
   rejected: "Ditolak",
+};
+
+export const GATEWAY_CHANNEL_LABELS: Record<string, string> = {
+  qris: "QRIS",
+  bca: "BCA Virtual Account",
+  bri: "BRI Virtual Account",
+  bni: "BNI Virtual Account",
+  mandiri: "Mandiri Bill Payment",
+  permata: "Permata Virtual Account",
+  cimb: "CIMB Niaga Virtual Account",
 };

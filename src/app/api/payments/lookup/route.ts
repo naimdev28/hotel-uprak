@@ -1,5 +1,9 @@
 import { NextResponse } from "next/server";
 import { query } from "@/lib/db";
+import {
+  getMidtransConfig,
+  SUPPORTED_GATEWAY_CHANNELS,
+} from "@/lib/midtrans";
 import type {
   BankAccountRecord,
   PaymentRecord,
@@ -89,6 +93,17 @@ export async function GET(request: Request) {
            p.proof_pathname,
            p.proof_content_type,
            p.status,
+           p.gateway_provider,
+           p.gateway_order_id,
+           p.gateway_transaction_id,
+           p.gateway_bank,
+           p.va_number,
+           p.biller_code,
+           p.qr_code_url,
+           p.qr_string,
+           p.expires_at,
+           p.paid_at,
+           p.gateway_raw_status,
            p.notes,
            p.verification_note,
            p.verified_by,
@@ -117,12 +132,21 @@ export async function GET(request: Request) {
       ),
     ]);
 
+    const midtrans = getMidtransConfig();
+
     return NextResponse.json({
       reservation,
       latestPayment: paymentRows[0] || null,
       paymentHistory: paymentRows,
       qris: qrisRows[0] || null,
       bankAccounts,
+      gateway: {
+        provider: "midtrans",
+        configured: midtrans.configured,
+        mode: midtrans.mode,
+        merchantName: midtrans.merchantName,
+        channels: SUPPORTED_GATEWAY_CHANNELS,
+      },
     });
   } catch (err: unknown) {
     console.error("GET /api/payments/lookup error:", err);

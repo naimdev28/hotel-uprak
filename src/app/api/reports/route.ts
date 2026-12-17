@@ -129,10 +129,10 @@ export async function GET(request: Request) {
     const paymentSummaryRows = await query<PaymentSummaryRow>(
       `SELECT
          COALESCE(SUM(CASE WHEN p.status = 'paid' THEN p.amount ELSE 0 END), 0) AS verified_revenue,
-         COALESCE(SUM(CASE WHEN p.status = 'pending_verification' THEN p.amount ELSE 0 END), 0) AS pending_revenue,
+         COALESCE(SUM(CASE WHEN p.status IN ('pending_payment', 'pending_verification') THEN p.amount ELSE 0 END), 0) AS pending_revenue,
          COALESCE(SUM(CASE WHEN p.status = 'paid' THEN 1 ELSE 0 END), 0) AS paid_count,
-         COALESCE(SUM(CASE WHEN p.status = 'pending_verification' THEN 1 ELSE 0 END), 0) AS pending_count,
-         COALESCE(SUM(CASE WHEN p.status = 'rejected' THEN 1 ELSE 0 END), 0) AS rejected_count
+         COALESCE(SUM(CASE WHEN p.status IN ('pending_payment', 'pending_verification') THEN 1 ELSE 0 END), 0) AS pending_count,
+         COALESCE(SUM(CASE WHEN p.status IN ('rejected', 'failed', 'expired') THEN 1 ELSE 0 END), 0) AS rejected_count
        FROM payments p
        JOIN reservations r ON r.id = p.reservation_id
        ${whereSql}`,
