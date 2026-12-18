@@ -63,9 +63,14 @@ export async function PATCH(
     const pool = getPool();
     await pool.execute(
       `UPDATE payments
-       SET status = ?, verification_note = ?, verified_by = ?, verified_at = CURRENT_TIMESTAMP
+       SET status = ?,
+           verification_note = ?,
+           verified_by = ?,
+           verified_at = CURRENT_TIMESTAMP,
+           paid_at = CASE WHEN ? = 'paid' THEN CURRENT_TIMESTAMP ELSE paid_at END,
+           gateway_raw_status = CASE WHEN ? = 'paid' THEN 'verified_paid' ELSE 'rejected' END
        WHERE id = ?`,
-      [nextStatus, verificationNote, session.id, paymentId]
+      [nextStatus, verificationNote, session.id, nextStatus, nextStatus, paymentId]
     );
 
     return NextResponse.json({

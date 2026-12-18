@@ -13,9 +13,9 @@ export async function POST(request: Request) {
       .trim()
       .toLowerCase();
 
-    if (!["check", "pay", "expire", "fail"].includes(action)) {
+    if (!["check", "submit_proof", "pay", "expire", "fail"].includes(action)) {
       return NextResponse.json(
-        { error: "Aksi simulasi tidak valid." },
+        { error: "Aksi pembayaran tidak valid." },
         { status: 400 }
       );
     }
@@ -75,7 +75,66 @@ export async function POST(request: Request) {
 
     const pool = getPool();
 
-    if (action === "pay") {
+    if (action === "submit_proof") {
+      const proofUrl = String(body?.proof_url || "").trim();
+      const proofPathname = body?.proof_pathname
+        ? String(body.proof_pathname).trim()
+        : null;
+      const proofContentType = body?.proof_content_type
+        ? String(body.proof_content_type).trim()
+        : null;
+      const payerName = body?.payer_name
+        ? String(body.payer_name).trim()
+        : null;
+      const notes = body?.notes ? String(body.notes).trim() : null;
+
+      if (!proofUrl) {
+        return NextResponse.json(
+          { error: "Bukti pembayaran wajib diunggah terlebih dahulu." },
+          { status: 400 }
+        );
+      }
+
+      if (paymentRow.status === "paid") {
+        return NextResponse.json(
+          { error: "Transaksi ini sudah berstatus Lunas." },
+          { status: 409 }
+        );
+      }
+
+      if (
+        paymentRow.status !== "pending_payment" &&
+        paymentRow.status !== "rejected"
+      ) {
+        return NextResponse.json(
+          {
+            error:
+              "Transaksi ini sudah tidak aktif. Silakan pilih metode pembayaran kembali.",
+          },
+          { status: 409 }
+        );
+      }
+
+      await pool.execute(
+        `UPDATE payments
+         SET proof_url = ?,
+             proof_pathname = ?,
+             proof_content_type = ?,
+             payer_name = COALESCE(?, payer_name),
+             notes = ?,
+             status = 'pending_verification',
+             gateway_raw_status = 'proof_uploaded'
+         WHERE id = ?`,
+        [
+          proofUrl,
+          proofPathname,
+          proofContentType,
+          payerName,
+          notes,
+          paymentRow.id,
+        ]
+      );
+    } else if (action === "pay") {
       if (paymentRow.status === "paid") {
         // Already paid — idempotent
       } else if (paymentRow.status !== "pending_payment") {

@@ -851,11 +851,11 @@ export function PetugasPaymentsView({ user }: { user: SessionUser }) {
                           >
                             <Eye aria-hidden="true" className="w-3.5 h-3.5" />
                             <span>
-                              {p.gateway_provider
-                                ? "Detail"
-                                : p.status === "pending_verification"
+                              {p.status === "pending_verification"
                                 ? "Periksa & Verifikasi"
-                                : "Lihat Bukti"}
+                                : p.proof_url
+                                ? "Lihat Bukti"
+                                : "Detail"}
                             </span>
                           </button>
                         </div>

@@ -196,13 +196,13 @@ export function PaymentProofDrawer({
             </span>
           </div>
 
-          {/* Proof Viewer or Gateway Transaction Details */}
-          {isGateway ? (
+          {/* Gateway Transaction Summary (when online payment) */}
+          {isGateway && (
             <div className="rounded-[6px] border border-[var(--soft-teal)] bg-[var(--soft-teal-tint)]/50 p-4 space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#175e5b]">
                   <ShieldCheck aria-hidden="true" className="w-4 h-4" />
-                  <span>Transaksi Pembayaran Online (Simulasi)</span>
+                  <span>Detail Transaksi Pembayaran</span>
                 </div>
                 {payment.gateway_raw_status && (
                   <span className="font-mono-code text-[11px] uppercase text-[#175e5b]">
@@ -261,29 +261,15 @@ export function PaymentProofDrawer({
                   </div>
                 )}
               </dl>
-
-              {payment.qr_code_url && (
-                <div className="pt-2 flex justify-center">
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img
-                    src={payment.qr_code_url}
-                    alt={`QRIS ${payment.booking_code}`}
-                    className="w-40 h-40 object-contain bg-white p-2 rounded-[4px] border border-[var(--border)]"
-                  />
-                </div>
-              )}
-
-              <p className="text-[11px] text-[#264c4a]">
-                Transaksi dibuat dalam Mode Simulasi Pembayaran (proyek
-                sekolah). Anda dapat menguji perubahan status Lunas, Kedaluwarsa,
-                atau Gagal dari tombol di bawah.
-              </p>
             </div>
-          ) : payment.proof_url ? (
+          )}
+
+          {/* Uploaded Proof Viewer (ALWAYS shown whenever customer uploaded proof!) */}
+          {payment.proof_url ? (
             <div className="space-y-2">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-semibold text-[var(--slate)]">
-                  Bukti Pembayaran (Penyimpanan Permanen)
+                  Bukti Pembayaran Tamu (Penyimpanan Permanen)
                 </span>
                 <a
                   href={payment.proof_url}
@@ -324,6 +310,10 @@ export function PaymentProofDrawer({
                   />
                 )}
               </div>
+            </div>
+          ) : isGateway ? (
+            <div className="rounded-[6px] border border-dashed border-[#f0d8a8] bg-[#fffcf2] p-4 text-xs text-[#8a580c]">
+              Tamu belum mengunggah bukti pembayaran untuk transaksi ini.
             </div>
           ) : null}
 
@@ -398,8 +388,10 @@ export function PaymentProofDrawer({
             )}
           </dl>
 
-          {/* Verification Controls (Manual proof payments only) */}
-          {canVerify && !isGateway && (
+          {/* Verification Controls (Whenever proof needs verification or manual payment) */}
+          {canVerify &&
+            (payment.status === "pending_verification" ||
+              (!isGateway && payment.status !== "paid")) && (
             <div className="space-y-3 pt-1">
               <div className="space-y-1.5">
                 <label
@@ -416,7 +408,7 @@ export function PaymentProofDrawer({
                   rows={2}
                   value={note}
                   onChange={(e) => setNote(e.target.value)}
-                  placeholder="Misal: Mutasi masuk sesuai nominal, atau Bukti transfer buram / nominal kurang"
+                  placeholder="Misal: Bukti sesuai nominal, atau Bukti transfer buram / nominal kurang"
                   className="field-input resize-none"
                 />
               </div>
@@ -425,80 +417,63 @@ export function PaymentProofDrawer({
         </div>
 
         {/* Footer Actions */}
-        {isGateway ? (
+        {canVerify &&
+        (payment.status === "pending_verification" ||
+          (!isGateway && payment.status !== "paid")) ? (
           <div className="pt-5 mt-6 border-t border-[var(--border)] flex flex-wrap items-center justify-end gap-2">
-            {payment.status === "pending_payment" ? (
-              <>
-                <button
-                  type="button"
-                  disabled={syncing}
-                  onClick={() => handleGatewayAction("expire")}
-                  className="btn-secondary text-xs py-2"
-                >
-                  Kedaluwarsa
-                </button>
-                <button
-                  type="button"
-                  disabled={syncing}
-                  onClick={() => handleGatewayAction("fail")}
-                  className="inline-flex items-center justify-center gap-1.5 rounded-[6px] border border-[#f5c2c7] bg-[#fdf0f1] px-3 py-2 text-xs font-semibold text-[#9b2c2c] hover:bg-[#fae2e4] disabled:opacity-50 cursor-pointer"
-                >
-                  <XCircle aria-hidden="true" className="w-3.5 h-3.5" />
-                  <span>Gagal</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={syncing}
-                  onClick={() => handleGatewayAction("pay")}
-                  className="btn-primary text-xs py-2"
-                >
-                  <CheckCircle2 aria-hidden="true" className="w-3.5 h-3.5" />
-                  <span>
-                    {syncing ? "Memproses..." : "Simulasikan Berhasil (Lunas)"}
-                  </span>
-                </button>
-              </>
-            ) : (
-              <button
-                type="button"
-                onClick={onClose}
-                className="btn-secondary text-xs py-2"
-              >
-                Tutup
-              </button>
-            )}
+            <button
+              type="button"
+              disabled={submitting !== null}
+              onClick={() => handleAction("rejected")}
+              className="inline-flex items-center justify-center gap-1.5 rounded-[6px] border border-[#f5c2c7] bg-[#fdf0f1] px-3.5 py-2 text-xs font-semibold text-[#9b2c2c] hover:bg-[#fae2e4] disabled:opacity-50 cursor-pointer"
+            >
+              <XCircle aria-hidden="true" className="w-3.5 h-3.5" />
+              <span>
+                {submitting === "rejected" ? "Memproses..." : "Tolak (Ditolak)"}
+              </span>
+            </button>
+            <button
+              type="button"
+              disabled={submitting !== null}
+              onClick={() => handleAction("paid")}
+              className="btn-primary text-xs py-2"
+            >
+              <CheckCircle2 aria-hidden="true" className="w-3.5 h-3.5" />
+              <span>
+                {submitting === "paid"
+                  ? "Memproses..."
+                  : "Verifikasi Valid (Lunas)"}
+              </span>
+            </button>
+          </div>
+        ) : isGateway && payment.status === "pending_payment" ? (
+          <div className="pt-5 mt-6 border-t border-[var(--border)] flex flex-wrap items-center justify-end gap-2">
+            <button
+              type="button"
+              disabled={syncing}
+              onClick={() => handleGatewayAction("expire")}
+              className="btn-secondary text-xs py-2"
+            >
+              Tandai Kedaluwarsa
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className="btn-secondary text-xs py-2"
+            >
+              Tutup
+            </button>
           </div>
         ) : (
-          canVerify && (
-            <div className="pt-5 mt-6 border-t border-[var(--border)] flex flex-wrap items-center justify-end gap-2">
-              <button
-                type="button"
-                disabled={submitting !== null}
-                onClick={() => handleAction("rejected")}
-                className="inline-flex items-center justify-center gap-1.5 rounded-[6px] border border-[#f5c2c7] bg-[#fdf0f1] px-3.5 py-2 text-xs font-semibold text-[#9b2c2c] hover:bg-[#fae2e4] disabled:opacity-50 cursor-pointer"
-              >
-                <XCircle aria-hidden="true" className="w-3.5 h-3.5" />
-                <span>
-                  {submitting === "rejected"
-                    ? "Memproses..."
-                    : "Tolak (Ditolak)"}
-                </span>
-              </button>
-              <button
-                type="button"
-                disabled={submitting !== null}
-                onClick={() => handleAction("paid")}
-                className="btn-primary text-xs py-2"
-              >
-                <CheckCircle2 aria-hidden="true" className="w-3.5 h-3.5" />
-                <span>
-                  {submitting === "paid"
-                    ? "Memproses..."
-                    : "Verifikasi Valid (Lunas)"}
-                </span>
-              </button>
-            </div>
-          )
+          <div className="pt-5 mt-6 border-t border-[var(--border)] flex justify-end">
+            <button
+              type="button"
+              onClick={onClose}
+              className="btn-secondary text-xs py-2"
+            >
+              Tutup
+            </button>
+          </div>
         )}
       </div>
     </div>

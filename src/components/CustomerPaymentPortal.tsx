@@ -98,7 +98,6 @@ export function CustomerPaymentPortal({
   const [selectedBankChannel, setSelectedBankChannel] =
     useState<GatewayChannel>("bca");
   const [creatingCharge, setCreatingCharge] = useState(false);
-  const [checkingStatus, setCheckingStatus] = useState(false);
   const [switchingMethod, setSwitchingMethod] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [recentBookingCode, setRecentBookingCode] = useState<string | null>(
@@ -123,6 +122,7 @@ export function CustomerPaymentPortal({
   const [proofFile, setProofFile] = useState<File | null>(null);
   const [proofPreview, setProofPreview] = useState<string | null>(null);
   const [submittingManual, setSubmittingManual] = useState(false);
+  const [submittingGatewayProof, setSubmittingGatewayProof] = useState(false);
 
   const lookupBooking = useCallback(async (rawCode: string, silent = false) => {
     const cleaned = rawCode.trim().toUpperCase();
@@ -190,58 +190,6 @@ export function CustomerPaymentPortal({
     };
   }, [proofPreview]);
 
-  const runGatewayAction = useCallback(
-    async (
-      bookingCode: string,
-      action: "check" | "pay" | "expire" | "fail" = "check"
-    ) => {
-      setCheckingStatus(true);
-      setError(null);
-      setNotice(null);
-      try {
-        const res = await fetch("/api/payments/gateway/status", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ booking_code: bookingCode, action }),
-        });
-        const payload = await res.json();
-        if (!res.ok) {
-          throw new Error(
-            payload.error || "Gagal memproses status pembayaran."
-          );
-        }
-        await lookupBooking(bookingCode, true);
-        const st = payload.payment?.status;
-        if (st === "paid") {
-          setNotice(
-            "Pembayaran berhasil! Status booking Anda kini otomatis menjadi Berhasil / Lunas."
-          );
-        } else if (st === "expired") {
-          setNotice(
-            "Transaksi disimulasikan Kedaluwarsa. Anda dapat memilih metode pembayaran kembali untuk membuat tagihan baru."
-          );
-        } else if (st === "failed") {
-          setNotice(
-            "Transaksi disimulasikan Gagal. Silakan pilih metode pembayaran kembali."
-          );
-        } else {
-          setNotice(
-            "Status saat ini masih Menunggu Pembayaran. Klik Bayar Sekarang (Simulasi) untuk menyelesaikan pembayaran."
-          );
-        }
-      } catch (err: unknown) {
-        setError(
-          err instanceof Error
-            ? err.message
-            : "Gagal memperbarui status pembayaran."
-        );
-      } finally {
-        setCheckingStatus(false);
-      }
-    },
-    [lookupBooking]
-  );
-
   const latestPayment = data?.latestPayment || null;
 
   async function handleCopyText(key: string, text: string) {
@@ -303,6 +251,75 @@ export function CustomerPaymentPortal({
     setProofFile(file);
     if (file && file.type.startsWith("image/")) {
       setProofPreview(URL.createObjectURL(file));
+    }
+  }
+
+  async function handleSubmitGatewayProof(e: React.FormEvent) {
+    e.preventDefault();
+    if (!data || !latestPayment) return;
+    if (!proofFile) {
+      setError("Bukti pembayaran wajib diunggah terlebih dahulu sebelum mengirim.");
+      return;
+    }
+
+    setSubmittingGatewayProof(true);
+    setError(null);
+    setNotice(null);
+
+    try {
+      const fd = new FormData();
+      fd.append("file", proofFile);
+      fd.append("purpose", "payment_proof");
+      fd.append("booking_code", data.reservation.booking_code);
+
+      const uploadRes = await fetch("/api/upload", {
+        method: "POST",
+        body: fd,
+      });
+      const uploadJson = await uploadRes.json();
+      if (!uploadRes.ok) {
+        throw new Error(
+          uploadJson.error || "Gagal mengunggah bukti pembayaran."
+        );
+      }
+
+      const submitRes = await fetch("/api/payments/gateway/status", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          payment_id: latestPayment.id,
+          booking_code: data.reservation.booking_code,
+          action: "submit_proof",
+          payer_name: payerName.trim() || data.reservation.guest_name,
+          proof_url: uploadJson.url,
+          proof_pathname: uploadJson.pathname,
+          proof_content_type: uploadJson.contentType,
+          notes: notes.trim() || null,
+        }),
+      });
+      const submitJson = await submitRes.json();
+      if (!submitRes.ok) {
+        throw new Error(
+          submitJson.error || "Gagal menyimpan bukti pembayaran."
+        );
+      }
+
+      setProofFile(null);
+      if (proofPreview) {
+        URL.revokeObjectURL(proofPreview);
+        setProofPreview(null);
+      }
+      setNotes("");
+      await lookupBooking(data.reservation.booking_code, true);
+      setNotice(
+        "Bukti pembayaran berhasil dikirim! Status kini Menunggu Verifikasi oleh Petugas Front Desk."
+      );
+    } catch (err: unknown) {
+      setError(
+        err instanceof Error ? err.message : "Gagal mengirim bukti pembayaran."
+      );
+    } finally {
+      setSubmittingGatewayProof(false);
     }
   }
 
@@ -909,21 +926,6 @@ export function CustomerPaymentPortal({
                   <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
-                      disabled={checkingStatus}
-                      onClick={() =>
-                        runGatewayAction(data.reservation.booking_code, "pay")
-                      }
-                      className="btn-primary text-xs py-1.5"
-                    >
-                      <CheckCircle2 aria-hidden="true" className="w-3.5 h-3.5" />
-                      <span>
-                        {checkingStatus
-                          ? "Memproses..."
-                          : "Bayar Sekarang (Simulasi Lunas)"}
-                      </span>
-                    </button>
-                    <button
-                      type="button"
                       onClick={() => setSwitchingMethod(true)}
                       className="btn-secondary text-xs py-1.5"
                     >
@@ -961,8 +963,9 @@ export function CustomerPaymentPortal({
                           <p className="text-xs text-[var(--ink-secondary)] leading-relaxed">
                             Buka aplikasi e-wallet (GoPay, OVO, DANA, ShopeePay)
                             atau mobile banking berlogo QRIS, lalu pindai kode di
-                            samping. Status booking otomatis menjadi{" "}
-                            <strong>Lunas</strong> setelah pembayaran berhasil.
+                            samping. Setelah membayar,{" "}
+                            <strong>wajib unggah bukti pembayaran</strong> pada
+                            formulir di bawah untuk diverifikasi Petugas.
                           </p>
                         </div>
 
@@ -1125,105 +1128,214 @@ export function CustomerPaymentPortal({
                       <p className="text-xs text-[var(--ink-secondary)] leading-relaxed">
                         Transfer tepat sesuai nominal melalui m-Banking,
                         Internet Banking, atau ATM ke nomor Virtual Account di
-                        atas. Pembayaran terverifikasi otomatis oleh sistem
-                        tanpa perlu mengunggah bukti transfer.
+                        atas, lalu <strong>wajib unggah bukti transfer</strong>{" "}
+                        pada formulir di bawah agar diverifikasi oleh Petugas
+                        Front Desk.
                       </p>
                     </div>
                   )}
 
-                  {/* Simulation Controls Strip */}
-                  <div className="pt-4 border-t border-[var(--border)] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                    <div className="flex items-center gap-2 text-[11px] text-[var(--ink-secondary)]">
-                      <ShieldCheck
-                        aria-hidden="true"
-                        className="w-3.5 h-3.5 text-[var(--teal)] shrink-0"
-                      />
-                      <span>
-                        Mode Simulasi Pembayaran (Proyek Sekolah) — tidak
-                        memotong saldo asli.
-                      </span>
+                  {/* MANDATORY PAYMENT PROOF UPLOAD FORM */}
+                  <form
+                    onSubmit={handleSubmitGatewayProof}
+                    className="pt-5 border-t border-[var(--border)] space-y-4"
+                  >
+                    <div className="space-y-1">
+                      <h4 className="text-sm font-bold text-[var(--slate)] flex items-center gap-2">
+                        <Upload
+                          aria-hidden="true"
+                          className="w-4 h-4 text-[var(--teal)]"
+                        />
+                        <span>
+                          Unggah Bukti Pembayaran{" "}
+                          <span className="text-[#c53030]">*</span>
+                        </span>
+                      </h4>
+                      <p className="text-xs text-[var(--ink-secondary)]">
+                        Setelah melakukan pembayaran lewat QRIS atau transfer
+                        bank di atas, unggah screenshot/foto struk pembayaran
+                        agar Petugas dapat memverifikasi dan menerbitkan
+                        E-Voucher Check-In Anda.
+                      </p>
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-2">
-                      <button
-                        type="button"
-                        disabled={checkingStatus}
-                        onClick={() =>
-                          runGatewayAction(
-                            data.reservation.booking_code,
-                            "check"
-                          )
-                        }
-                        className="inline-flex items-center gap-1 rounded-[4px] border border-[var(--border-strong)] bg-white px-2.5 py-1 text-[11px] font-medium text-[var(--slate)] hover:bg-[var(--bg-canvas)] disabled:opacity-50 cursor-pointer"
+                    <div className="grid sm:grid-cols-2 gap-4">
+                      <div className="space-y-1.5">
+                        <label
+                          htmlFor="gw-payer-name"
+                          className="block text-xs font-semibold text-[var(--slate)]"
+                        >
+                          Nama Pengirim / Pemilik Rekening{" "}
+                          <span className="text-[#c53030]">*</span>
+                        </label>
+                        <input
+                          id="gw-payer-name"
+                          type="text"
+                          required
+                          value={payerName}
+                          onChange={(e) => setPayerName(e.target.value)}
+                          placeholder="Nama sesuai akun e-wallet / rekening"
+                          className="field-input"
+                        />
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <label
+                          htmlFor="gw-proof-file"
+                          className="block text-xs font-semibold text-[var(--slate)]"
+                        >
+                          File Bukti Pembayaran (PNG/JPG/WEBP/PDF, maks. 4 MB){" "}
+                          <span className="text-[#c53030]">*</span>
+                        </label>
+                        <input
+                          id="gw-proof-file"
+                          type="file"
+                          required
+                          accept="image/png,image/jpeg,image/webp,application/pdf"
+                          onChange={handleManualFileChange}
+                          className="field-input py-1.5 text-xs file:mr-3 file:rounded-[4px] file:border-0 file:bg-[var(--soft-teal-tint)] file:px-3 file:py-1 file:text-xs file:font-semibold file:text-[#175e5b] hover:file:bg-[#d7eeec] cursor-pointer"
+                        />
+                      </div>
+                    </div>
+
+                    {proofPreview && (
+                      <div className="rounded-[6px] border border-[var(--border)] bg-[#FAF9F6] p-3 flex items-center gap-4">
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img
+                          src={proofPreview}
+                          alt="Pratinjau bukti pembayaran"
+                          className="w-24 h-24 rounded-[4px] object-cover border border-[var(--border)] bg-white shrink-0"
+                        />
+                        <div className="min-w-0 text-xs space-y-1">
+                          <div className="font-semibold text-[var(--slate)] truncate">
+                            {proofFile?.name}
+                          </div>
+                          <div className="text-[var(--ink-secondary)]">
+                            Bukti siap dikirim untuk diverifikasi Petugas.
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="space-y-1.5">
+                      <label
+                        htmlFor="gw-proof-notes"
+                        className="block text-xs font-semibold text-[var(--slate)]"
                       >
-                        <RefreshCw aria-hidden="true" className="w-3 h-3" />
-                        <span>Cek Status</span>
-                      </button>
+                        Catatan Tambahan (opsional)
+                      </label>
+                      <input
+                        id="gw-proof-notes"
+                        type="text"
+                        value={notes}
+                        onChange={(e) => setNotes(e.target.value)}
+                        placeholder="Misal: transfer via m-BCA pukul 08:15"
+                        className="field-input"
+                      />
+                    </div>
+
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
+                      <div className="flex items-center gap-2 text-[11px] text-[var(--ink-secondary)]">
+                        <ShieldCheck
+                          aria-hidden="true"
+                          className="w-3.5 h-3.5 text-[var(--teal)] shrink-0"
+                        />
+                        <span>
+                          Bukti pembayaran tersimpan permanen &amp; diperiksa
+                          oleh Petugas Front Desk.
+                        </span>
+                      </div>
+
                       <button
-                        type="button"
-                        disabled={checkingStatus}
-                        onClick={() =>
-                          runGatewayAction(
-                            data.reservation.booking_code,
-                            "expire"
-                          )
-                        }
-                        className="rounded-[4px] border border-[var(--border-strong)] bg-white px-2.5 py-1 text-[11px] font-medium text-[var(--ink-secondary)] hover:bg-[var(--bg-canvas)] disabled:opacity-50 cursor-pointer"
+                        type="submit"
+                        disabled={submittingGatewayProof || !proofFile}
+                        className="btn-primary text-xs py-2.5 px-5 shrink-0"
                       >
-                        Simulasi Kedaluwarsa
-                      </button>
-                      <button
-                        type="button"
-                        disabled={checkingStatus}
-                        onClick={() =>
-                          runGatewayAction(
-                            data.reservation.booking_code,
-                            "fail"
-                          )
-                        }
-                        className="rounded-[4px] border border-[#f5c2c7] bg-white px-2.5 py-1 text-[11px] font-medium text-[#9b2c2c] hover:bg-[#fdf0f1] disabled:opacity-50 cursor-pointer"
-                      >
-                        Simulasi Gagal
+                        <Upload aria-hidden="true" className="w-3.5 h-3.5" />
+                        <span>
+                          {submittingGatewayProof
+                            ? "Mengunggah Bukti..."
+                            : "Kirim Bukti Pembayaran"}
+                        </span>
                       </button>
                     </div>
-                  </div>
+                  </form>
                 </div>
               </section>
             )}
 
-            {/* STATE 3: MANUAL PROOF PENDING VERIFICATION */}
+            {/* STATE 3: PROOF UPLOADED — PENDING VERIFICATION BY PETUGAS */}
             {latestPayment &&
               latestPayment.status === "pending_verification" && (
                 <section className="panel-surface p-5 sm:p-6 space-y-4 border-[#f0d8a8] bg-[#fffcf2]">
-                  <div className="flex items-start gap-3">
-                    <Clock
-                      aria-hidden="true"
-                      className="w-5 h-5 text-[#d69e2e] shrink-0 mt-0.5"
-                    />
-                    <div className="space-y-1">
-                      <h3 className="text-sm font-bold text-[#8a580c]">
-                        Menunggu Verifikasi Petugas
-                      </h3>
-                      <p className="text-xs text-[#6f4b10] leading-relaxed">
-                        Bukti pembayaran manual Anda telah diterima pada{" "}
-                        <strong>
-                          {formatDateTimeId(latestPayment.created_at)}
-                        </strong>
-                        . Petugas Front Desk akan segera memverifikasi
-                        pembayaran Anda.
-                      </p>
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="flex items-start gap-3">
+                      <Clock
+                        aria-hidden="true"
+                        className="w-5 h-5 text-[#d69e2e] shrink-0 mt-0.5"
+                      />
+                      <div className="space-y-1">
+                        <h3 className="text-sm font-bold text-[#8a580c]">
+                          Menunggu Verifikasi Petugas
+                        </h3>
+                        <p className="text-xs text-[#6f4b10] leading-relaxed max-w-xl">
+                          Bukti pembayaran Anda sudah diterima dan sedang
+                          diperiksa oleh Petugas Front Desk. Setelah diverifikasi{" "}
+                          <strong>Lunas</strong>, status pesanan otomatis berubah
+                          dan <strong>E-Voucher Check-In</strong> langsung muncul
+                          di halaman ini.
+                        </p>
+                      </div>
                     </div>
-                  </div>
-                  {latestPayment.proof_url && (
-                    <a
-                      href={latestPayment.proof_url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="btn-secondary text-xs py-1.5"
+
+                    <button
+                      type="button"
+                      disabled={loading}
+                      onClick={() =>
+                        lookupBooking(data.reservation.booking_code)
+                      }
+                      className="btn-secondary text-xs py-1.5 shrink-0"
                     >
-                      <span>Lihat Bukti Terunggah</span>
-                      <ExternalLink aria-hidden="true" className="w-3.5 h-3.5" />
-                    </a>
+                      <RefreshCw aria-hidden="true" className="w-3.5 h-3.5" />
+                      <span>Cek Status Verifikasi</span>
+                    </button>
+                  </div>
+
+                  {latestPayment.proof_url && (
+                    <div className="flex flex-wrap items-center gap-4 pt-2 border-t border-[#f0d8a8]/70">
+                      {latestPayment.proof_content_type?.startsWith(
+                        "image/"
+                      ) && (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img
+                          src={latestPayment.proof_url}
+                          alt={`Bukti bayar ${data.reservation.booking_code}`}
+                          className="w-20 h-20 rounded-[4px] object-cover border border-[#e5d5b5] bg-white shrink-0"
+                        />
+                      )}
+                      <div className="space-y-1.5 text-xs">
+                        {latestPayment.payer_name && (
+                          <div className="text-[#6f4b10]">
+                            Pengirim:{" "}
+                            <strong className="text-[var(--slate)]">
+                              {latestPayment.payer_name}
+                            </strong>
+                          </div>
+                        )}
+                        <a
+                          href={latestPayment.proof_url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="btn-secondary text-xs py-1.5"
+                        >
+                          <span>Lihat Bukti Terunggah</span>
+                          <ExternalLink
+                            aria-hidden="true"
+                            className="w-3.5 h-3.5"
+                          />
+                        </a>
+                      </div>
+                    </div>
                   )}
                 </section>
               )}
