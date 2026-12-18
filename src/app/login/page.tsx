@@ -8,7 +8,6 @@ import {
   ArrowRight,
   BarChart3,
   ClipboardList,
-  CreditCard,
   Eye,
   EyeOff,
   ShieldCheck,
@@ -221,29 +220,6 @@ export default function LoginPage() {
               <ArrowRight aria-hidden="true" className="w-4 h-4" />
             </button>
           </form>
-
-          <div className="panel-surface px-5 py-3.5 flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <CreditCard
-                aria-hidden="true"
-                className="w-4 h-4 text-[var(--teal)] shrink-0"
-              />
-              <div className="text-xs leading-snug">
-                <div className="font-semibold text-[var(--slate)]">
-                  Pembayaran Reservasi Tamu
-                </div>
-                <div className="text-[var(--ink-secondary)]">
-                  Unggah bukti bayar QRIS atau transfer bank
-                </div>
-              </div>
-            </div>
-            <Link
-              href="/pembayaran"
-              className="text-xs font-semibold text-[var(--teal)] hover:underline whitespace-nowrap"
-            >
-              Buka Portal →
-            </Link>
-          </div>
 
           <div className="text-center">
             <Link
