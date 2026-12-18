@@ -50,28 +50,41 @@ export default function LoginPage() {
 
   return (
     <div className="min-h-screen grid lg:grid-cols-12 bg-[var(--bg-canvas)] text-[var(--ink-primary)]">
-      {/* Left Slate Identity Panel (#263B40) */}
-      <aside className="hidden lg:flex lg:col-span-5 bg-[var(--slate)] text-[var(--ink-on-slate)] p-12 flex-col justify-between border-r border-[var(--slate-deep)]">
-        <div className="leading-none">
+      {/* Left Slate Identity Panel with Yeoyu Hotel Photo Background */}
+      <aside className="hidden lg:flex lg:col-span-5 relative overflow-hidden bg-[var(--slate)] text-[var(--ink-on-slate)] p-12 flex-col justify-between border-r border-[var(--slate-deep)]">
+        {/* Background Hotel Yeoyu Photograph */}
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img
+          src="/images/yeoyu/login-hotel-yeoyu.jpg"
+          alt="Gedung Hotel Yeoyu pada senja hari"
+          className="absolute inset-0 w-full h-full object-cover object-center scale-[1.01]"
+        />
+        {/* Translucent Yeoyu Slate Scrim (keeps building & YEOYU sign visible while preserving crisp text contrast) */}
+        <div
+          aria-hidden="true"
+          className="absolute inset-0 bg-gradient-to-b from-[#1A2B30]/80 via-[#203439]/74 to-[#162529]/88"
+        />
+
+        <div className="relative z-10 leading-none">
           <div className="font-brand text-[34px] text-white">Yeoyu</div>
-          <div className="text-[10px] uppercase tracking-[0.22em] text-[var(--ink-on-slate-muted)] mt-1.5">
+          <div className="text-[10px] uppercase tracking-[0.22em] text-[#B9DEDA] mt-1.5">
             Hotel Management
           </div>
         </div>
 
-        <div className="space-y-8 max-w-md">
+        <div className="relative z-10 space-y-8 max-w-md">
           <div className="space-y-3">
             <div className="w-10 h-1 bg-[var(--teal)] rounded-full" />
             <h2 className="font-brand text-4xl leading-tight text-white">
               Temukan ketenangan di tengah kesibukan
             </h2>
-            <p className="text-sm leading-relaxed text-[#c6d6d7]">
+            <p className="text-sm leading-relaxed text-[#E0ECEC]">
               Kelola ketersediaan kamar, proses check-in dan check-out tamu,
               hingga laporan okupansi harian sesuai peran masing-masing staf.
             </p>
           </div>
 
-          <dl className="space-y-4 pt-6 border-t border-[var(--slate-border)] text-sm">
+          <dl className="space-y-4 pt-6 border-t border-white/15 text-sm">
             <div className="flex items-start gap-3">
               <ShieldCheck
                 aria-hidden="true"
@@ -79,7 +92,7 @@ export default function LoginPage() {
               />
               <div>
                 <dt className="font-semibold text-white">Admin</dt>
-                <dd className="text-xs text-[var(--ink-on-slate-muted)] mt-0.5">
+                <dd className="text-xs text-[#CBE0E1] mt-0.5">
                   Master data kamar, tarif, dan pengaturan akun staf
                 </dd>
               </div>
@@ -91,8 +104,8 @@ export default function LoginPage() {
               />
               <div>
                 <dt className="font-semibold text-white">Petugas Front Desk</dt>
-                <dd className="text-xs text-[var(--ink-on-slate-muted)] mt-0.5">
-                  Denah kamar, reservasi, check-in, check-out, dan folio tamu
+                <dd className="text-xs text-[#CBE0E1] mt-0.5">
+                  Denah kamar, verifikasi bayar, check-in, check-out, dan folio tamu
                 </dd>
               </div>
             </div>
@@ -103,15 +116,15 @@ export default function LoginPage() {
               />
               <div>
                 <dt className="font-semibold text-white">Manajer</dt>
-                <dd className="text-xs text-[var(--ink-on-slate-muted)] mt-0.5">
-                  Monitoring okupansi, rata-rata tarif (ADR), dan laporan
+                <dd className="text-xs text-[#CBE0E1] mt-0.5">
+                  Monitoring okupansi, rata-rata tarif (ADR), dan laporan pendapatan
                 </dd>
               </div>
             </div>
           </dl>
         </div>
 
-        <div className="text-xs text-[var(--ink-on-slate-muted)] pt-4 border-t border-[var(--slate-border)]">
+        <div className="relative z-10 text-xs text-[#CBE0E1] pt-4 border-t border-white/15">
           Akses Internal Staf · Hotel Yeoyu
         </div>
       </aside>
